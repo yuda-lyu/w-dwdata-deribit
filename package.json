@@ -1,10 +1,10 @@
 {
   "name": "w-dwdata-deribit",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "main": "dist/w-dwdata-deribit.umd.js",
   "dependencies": {
     "axios": "^1.21.1",
-    "wsemi": "^1.9.83"
+    "wsemi": "^1.9.84"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.32"
