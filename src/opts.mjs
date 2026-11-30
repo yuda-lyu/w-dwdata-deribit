@@ -1,10 +1,10 @@
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
-import iseobj from 'wsemi/src/iseobj.mjs'
 
 
 //本檔為輸入參數之檢測輔助(內部使用): opt之逐鍵讀取一律經wsemi之getOptReader(給了而無效改用預設，opt.debug為true時警告)，
-//必須參數(位置參數)與決定資料口徑、下載來源、網路出口之選項給了而無效即拋(fail-closed)，訊息為'invalid <名稱>: must be <種類>'，不帶輸入值
+//必須參數(位置參數)與決定資料口徑、下載來源之選項給了而無效即拋(fail-closed)，訊息為'invalid <名稱>: must be <種類>'，不帶輸入值；
+//已移除之opt.proxy(網路出口)給了即拋固定訊息
 
 
 //toNum, 已通過iseint或isenum檢測之值轉為數值(數字字串去頭尾空白後轉換，其後一律使用轉換值；-0以0計)
@@ -115,52 +115,12 @@ let readHost = (rd, key, def) => {
 }
 
 
-//readProxy, opt.proxy: 決定網路出口, 給了而無效即拋(改用預設會使請求不經代理直連); 回新物件(不改寫呼叫端之物件), 未給回undefined
-let readProxy = (rd) => {
+//rejectProxy, opt.proxy已移除(內建之fetch無逐次指定之代理): 給了(非undefined、null)即拋固定訊息(不帶輸入值), 不靜默改為直連
+let rejectProxy = (rd) => {
     let v = rd.read('proxy')
-    if (v === undefined || v === null) {
-        return undefined
+    if (v !== undefined && v !== null) {
+        throw new Error('invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY')
     }
-    let desc = 'an object { protocol, host, port, auth }'
-
-    //各欄只讀一次(讀取拋錯視為無效)
-    let host, protocol, port, auth, user, pw
-    try {
-        if (!iseobj(v)) {
-            fail('opt.proxy', desc)
-        }
-        host = v.host
-        protocol = v.protocol
-        port = v.port
-        auth = v.auth
-        if (auth !== undefined && auth !== null) {
-            if (!iseobj(auth)) {
-                fail('opt.proxy', desc)
-            }
-            user = auth.username
-            pw = auth.password
-        }
-    }
-    catch (err) {
-        fail('opt.proxy', desc)
-    }
-    if (!isStr(host) || /[\s/?#@]/.test(host) || !iseint(port, { use: 'port' })) {
-        fail('opt.proxy', desc)
-    }
-    let r = { host, port: toNum(port) }
-    if (protocol !== undefined && protocol !== null) {
-        if (typeof protocol !== 'string' || !/^https?:?$/.test(protocol)) {
-            fail('opt.proxy', desc)
-        }
-        r.protocol = protocol.replace(/:$/, '')
-    }
-    if (auth !== undefined && auth !== null) {
-        if (typeof user !== 'string' || typeof pw !== 'string') {
-            fail('opt.proxy', desc)
-        }
-        r.auth = { username: user, password: pw }
-    }
-    return r
 }
 
 
@@ -168,4 +128,4 @@ let readProxy = (rd) => {
 let isPosNum = (v) => isenum(v, { gt: 0 })
 
 
-export { toNum, fail, isStr, needStr, needTs, needRange, readInt, readStrict, parseHost, readHost, readProxy, isPosNum }
+export { toNum, fail, isStr, needStr, needTs, needRange, readInt, readStrict, parseHost, readHost, rejectProxy, isPosNum }

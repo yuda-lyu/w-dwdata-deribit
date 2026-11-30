@@ -11,6 +11,35 @@ A download tool for Deribit public market data (no API key needed): per-day file
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-dwdata-deribit/global.html).
 
+## Breaking changes
+
+自 1.0.6 之後之版本起，HTTP 請求由 `axios` 改為 Node.js 內建之 `fetch`，不再相依 `axios`(於 Node.js 24 驗證)。
+
+> **⚠️ 經代理上網之使用者必讀：不再自動讀取代理之環境變數。**
+> 原本依 `axios` 之預設讀 `HTTP_PROXY`／`HTTPS_PROXY` 者，現在**必須另外設定 `NODE_USE_ENV_PROXY=1`**(或以 `node --use-env-proxy` 啟動；Node.js 24)，否則**一律直連**，不會有任何錯誤或警告。
+>
+> ```
+> NODE_USE_ENV_PROXY=1  HTTPS_PROXY=http://<代理主機>:<埠>  node your-app.js
+> ```
+
+- **`opt.proxy` 已移除**：給了(非 `undefined`／`null`)即於建立下載器時拋錯 `invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY`(先於任何連網)。內建之 `fetch` 沒有逐次指定代理之方式，改用上述環境變數(整個行程一致)。
+- **1.0.6 之兩種匯入方式原本就不同**：套件入口(`dist/`，即 `import ... from 'w-dwdata-deribit'`)打包的是 `axios` 之瀏覽器版(實際以內建 `fetch` 送出)，故 `opt.proxy` 與代理之環境變數(未設 `NODE_USE_ENV_PROXY=1` 時)**本就不生效而靜默直連**；直接匯入原始碼(`src/`)者兩者皆生效。經套件入口使用者，現版與 1.0.6 之請求與回傳相同(於 Node.js 24.22.1 比對)，只差 `User-Agent`、`opt.proxy` 改為拋錯，以及超過內建 300 秒閒置逾時時之 `kind` 由 `network` 改為 `timeout`；下表之其他差異只適用匯入原始碼者。
+- **代理之環境變數之規則依 Node.js**(於 Node.js 24.22.1 核對)：`NODE_USE_ENV_PROXY` 之值須恰為 `1`；讀 `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`；**不讀 `ALL_PROXY`**(只設它者直連)；只設 `HTTP_PROXY` 時，https 之請求也經該代理(`axios` 為直連)；經代理時以 `CONNECT` 建立通道(http 之目標亦同)，代理須支援 `CONNECT`。
+
+匯入原始碼(`src/`)者之其他行為差異(內建 `fetch` 之固定行為，本套件無法以選項改變)：
+
+| 情形 | 1.0.6 之原始碼(`axios`) | 現在(`fetch`) |
+|---|---|---|
+| 主機之埠在 `fetch` 規格封鎖之列(如 25、6000、6665 ~ 6669、10080) | 照常連線 | 不送出請求，`kind: 'network'` |
+| 等回應標頭、或本體兩段資料之間超過 300 秒(`timeRequest` 設得大於 300000 時才會遇到) | 等到 `timeRequest` | 約 300 秒即中止，`kind: 'timeout'` |
+| 建立連線(含 TLS 交握)超過 10 秒 | 等到作業系統之連線逾時，或 `timeRequest`(後者為 `kind: 'timeout'`) | 約 10 秒即中止，`kind: 'network'` |
+| HTTP 407 | `kind: 'httpError'`，不重試 | `kind: 'network'`、`httpStatus: null`，重試 |
+| HTTP 421 | 送一次 | `fetch` 自動重送一次(每次嘗試送出兩個請求) |
+| `currency`、`kind` 含單引號(合法值不含) | 查詢字串帶原字元 | 帶 `%27`(解碼後相同) |
+| 請求標頭之用戶端預設值 | `User-Agent: axios/<版本>`、`Accept-Encoding: gzip, compress, deflate, br` | `User-Agent: node`、`Accept-Encoding: gzip, deflate`(https 為 `br, gzip, deflate`)，另帶 `Accept-Language: *`、`Sec-Fetch-Mode: cors` |
+
+除上表與伺服器之不合規回應(如 101、204／304 帶本體、`Content-Length` 之後有多餘位元組、`compress` 編碼，依 `fetch` 處置)外，查詢字串、結果之分類、重試與等待、`timeRequest` 之逾時、不跟隨轉址、回傳值與落檔皆同 1.0.6。
+
 ## Installation
 
 ### Using npm(ES6 module):
@@ -70,12 +99,11 @@ test()
 | 選項 | 預設 | 說明 |
 |---|---|---|
 | `hostHistory`、`hostLive` | 見上 | 決定下載來源：須為 http(s) 網址且不帶帳密、查詢與片段；給了而無效即拋，不改用預設 |
-| `proxy` | 無 | 代理，axios 之 `{ protocol, host, port, auth }` 格式；決定網路出口：給了而無效即拋(改用預設會使請求不經代理直連)；未給則依 axios 之預設(含環境變數 `HTTP_PROXY` 等) |
 | `minGapMs` | 220 | 相鄰兩次請求之起始最小間隔(毫秒) |
 | `retryTimes` | 3 | 請求失敗後之重試次數，0 為不重試 |
 | `timeRetry` | 1000 | 第 i 次重試前等待 `timeRetry × 3^(i−1)` 毫秒(預設 1、3、9 秒) |
 | `timeRetryMax` | 60000 | 每次等待之上限(毫秒) |
-| `timeRequest` | 60000 | 單一請求自送出至收完回應之逾時(毫秒) |
+| `timeRequest` | 60000 | 單一請求自送出至收完回應之逾時(毫秒)；`fetch` 另有固定之上限：建立連線 10 秒、等回應標頭與本體閒置各 300 秒(見〈Breaking changes〉) |
 | `onTrace` | 無 | 觀察回調，見〈onTrace〉 |
 | `debug`、`funLog` | `false`、`console.warn` | `debug: true` 時，非預期之選項改用預設會輸出警告(固定詞彙，不含輸入值)，由 `funLog(msg, { fn, reason, key })` 輸出 |
 
@@ -92,7 +120,11 @@ test()
 | 同上 | `minDte` | `1/24` | `'std'` 之距到期日數下限(避免到期前一刻之值發散) |
 | `downloadVolIndex`、`saveVolIndex` | `resolution` | `3600` | 解析度：秒數(正整數，如 1、60、3600、43200)或 `'1D'`；交易所不支援之值由其回 400 |
 
-選項之檢測依「輸入參數之檢測機制」：必須參數(位置參數)無效即拋(Promise 者 reject)；`undefined` 與 `null` 視為未給；影響資料口徑(`moneyness`、`priceInCoin`、`minDte`、`resolution`)、下載來源與範圍(`hostHistory`、`hostLive`、`dayEnd`)與網路出口(`proxy`)之選項給了而無效即拋，不改用預設；其餘執行參數(重試、逾時、節流、寬限、單頁筆數)給了而無效改用預設，整數類接受數字字串並轉為數值。
+選項之檢測依「輸入參數之檢測機制」：必須參數(位置參數)無效即拋(Promise 者 reject)；`undefined` 與 `null` 視為未給；影響資料口徑(`moneyness`、`priceInCoin`、`minDte`、`resolution`)與下載來源與範圍(`hostHistory`、`hostLive`、`dayEnd`)之選項給了而無效即拋，不改用預設；已移除之 `proxy` 給了即拋(靜默忽略會使原本經代理之請求改為直連)；其餘執行參數(重試、逾時、節流、寬限、單頁筆數)給了而無效改用預設，整數類接受數字字串並轉為數值。
+
+### 代理
+
+請求以 Node.js 內建之 `fetch` 送出。經代理時於啟動行程前設 `NODE_USE_ENV_PROXY=1`(或啟動參數 `--use-env-proxy`，Node.js 24)與 `HTTPS_PROXY`(不經代理之主機列於 `NO_PROXY`)；詳見〈Breaking changes〉。可用 `node test/tools/envProxy.mjs`(只連本機之假伺服器與假代理)核對所用之 Node.js 版本之行為。
 
 ## Storage layout
 
@@ -111,7 +143,7 @@ test()
 
 抓與用分開：本套件只負責抓與重試；請求失敗不算缺數據、不標註、不寫檔，下次執行再抓。
 
-- **重試**：每次請求失敗時重試 `retryTimes` 次，第 i 次前等待 `timeRetry × 3^(i−1)` 毫秒(不超過 `timeRetryMax`)。重試之情形：連線錯誤(`network`)、逾時(`timeout`)、HTTP 5xx(含 503 維護 `maintenance`)、HTTP 429 或錯誤代碼 10028(流量限制 `rateLimited`，HTTP 200 而帶此代碼者亦同)、HTTP 2xx 而回應無 `result`(`invalidResponse`，如代理之 HTML 頁面)；400(`badRequest`)與其餘 4xx、3xx 不重試(轉址不跟隨)。請求成功時不多送請求、不多等待。
+- **重試**：每次請求失敗時重試 `retryTimes` 次，第 i 次前等待 `timeRetry × 3^(i−1)` 毫秒(不超過 `timeRetryMax`)。重試之情形：連線錯誤(`network`)、逾時(`timeout`)、HTTP 5xx(含 503 維護 `maintenance`)、HTTP 429 或錯誤代碼 10028(流量限制 `rateLimited`，HTTP 200 而帶此代碼者亦同)、HTTP 2xx 而回應無 `result`(`invalidResponse`，如代理之 HTML 頁面)；400(`badRequest`)與其餘 4xx、3xx 不重試(轉址不跟隨)。回應之 `Retry-After` 不讀，等待只依上式。請求成功時不多送請求、不多等待。
 - **失敗物件**：重試用盡後 reject 之 `Error` 帶 `kind`、`httpStatus`、`code`(回應內之錯誤代碼，無則 `null`)、`attempts`；訊息為 `request failed: kind[…] status[…] attempts[…]`，不帶網址與參數。
 - **`saveTrades` 之失敗與停止**：請求失敗之日不寫檔，列入 `failed: [{ day, kind, httpStatus, attempts }]`。停止本次執行之後續請求(續送會白等或延長限制)：維護(503)或流量限制用盡重試；連續 `netFailTimes` 日皆為連線層失敗(`network`、`timeout`；中間有成功之日者歸零)。`halted` 為停止之原因(`'maintenance'`、`'rateLimited'`、`'network'`，未停止為 `null`)，未送之日列入 `failed`(`kind: 'notRequested'`、`attempts: 0`)。5xx 用盡、回應格式不符、單頁上限(`pagingLimit`)之日只列入 `failed`，不停止。
 - **檔案寫入之錯誤**(磁碟已滿、無權限等)不屬請求失敗，`saveTrades` 直接 reject。

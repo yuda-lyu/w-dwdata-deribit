@@ -9,7 +9,7 @@
 - **端點與主機**:逐筆成交 `get_last_trades_by_currency_and_time`(歷史主機,涵蓋全部期間含最近2小時;即時主機只有近期)、隱含波動指數 `get_volatility_index_data`(只在即時主機,歷史主機回400).
 - **請求結果之種類(kind)**:`ok`、`invalidResponse`、`rateLimited`、`maintenance`、`badRequest`、`httpError`、`timeout`、`network`;逐日存檔另有 `pagingLimit`(同毫秒筆數達單頁上限)與 `notRequested`(停止後未送).
 - **日**:一律 UTC 日(`YYYY-MM-DD`);使用端之日界(任意時區)只在讀取與彙整時以毫秒起訖給.
-- **選項之處置**:必須參數(位置參數)無效即拋/reject;決定資料口徑、下載來源與範圍、網路出口之選項給了而無效即拋;其餘執行參數給了而無效改用預設(依 dspec〈輸入參數之檢測機制〉).
+- **選項之處置**:必須參數(位置參數)無效即拋/reject;決定資料口徑、下載來源與範圍之選項給了而無效即拋;已移除之 `opt.proxy` 給了即拋(R14);其餘執行參數給了而無效改用預設(依 dspec〈輸入參數之檢測機制〉).
 
 ## 規則
 
@@ -17,8 +17,8 @@
 
 - 職責:Deribit 公開行情(不需金鑰)之下載與落檔(逐筆成交每日檔、波動指數 CSV),以及由每日檔彙整之格與每日基本量(純函式,與合約名之解析綁在一起,故 `aggregateTrades`、`summarizeCells` 皆留本套件).
 - **不含**:定時同步(使用端以排程呼叫 `saveTrades`)、當下之鏈快照、幣安之選擇權資料、因子之計算與目錄、任何需金鑰之端點與下單.
-- 外部依賴只有 `axios` 與 `wsemi`(版本同 w-dwdata-binance);不新增其他外部依賴.
-- 盤點:`Grep "^import" src` 之外部套件只應有 `axios`、`wsemi/src/*`、Node 內建(`fs`、`path`、`zlib`).
+- 外部依賴只有 `wsemi`(版本同 w-dwdata-binance);不新增其他外部依賴.HTTP 用 Node 內建之 `fetch`(R14),不用 `axios`、`undici` 等套件.
+- 盤點:`Grep "^import" src` 之外部套件只應有 `wsemi/src/*` 與 Node 內建(`fs`、`path`、`zlib`);`Grep "axios" src package.json toolg` 應無.
 
 ### R2 逐筆成交之存放格式(主控裁定 1)
 
@@ -42,12 +42,13 @@
 ### R4 請求之分類與重試(依提案與使用者 2026-11-19 之裁示:請求失敗不算缺、不標註)
 
 - 分類(`src/request.mjs` 之 `classifyResult`):429 或錯誤代碼 10028(任何 HTTP 狀態)⇒ `rateLimited`;2xx 且有 `result`(非 `null`)⇒ `ok`;2xx 無 `result` ⇒ `invalidResponse`;503 ⇒ `maintenance`;400 ⇒ `badRequest`;其餘 ⇒ `httpError`;無回應 ⇒ `timeout`(因逾時中止)或 `network`.
-- 重試:`network`、`timeout`、`rateLimited`、`maintenance`、`invalidResponse`、5xx;不重試:400、其餘 4xx、3xx(不跟隨轉址,`maxRedirects: 0`).
-- 第 i 次重試前等待 `timeRetry × 3^(i−1)`,不超過 `timeRetryMax`;預設 3 次、1000、60000;成功時不多送請求、不多等待.
+- 重試:`network`、`timeout`、`rateLimited`、`maintenance`、`invalidResponse`、5xx;不重試:400、其餘 4xx、3xx(不跟隨轉址,`redirect: 'manual'`).
+- 第 i 次重試前等待 `timeRetry × 3^(i−1)`,不超過 `timeRetryMax`;預設 3 次、1000、60000;成功時不多送請求、不多等待.回應之 `Retry-After` 不讀(請求端不讀任何回應標頭).
+- 本體未收完即中斷(任何狀態)為 `network`、`httpStatus` 為 `null`;本體收完而非 JSON 者依狀態分類(2xx 為 `invalidResponse`).
 - 失敗物件:`Error` 帶 `kind`、`httpStatus`、`code`(回應內之錯誤代碼)、`attempts`;訊息 `request failed: kind[…] status[…] attempts[…]`,不帶網址與參數.
-- 單一請求之逾時以 `AbortController` 自送出至收完回應計(`timeRequest`,預設 60000).
-- 盤點:`Grep "retry:|kind:" src/request.mjs`.
-- 測試:`api-request` Q1~Q4、Q8、Q9.
+- 單一請求之逾時以 `AbortController` 自送出至收完回應計(`timeRequest`,預設 60000);讀本體期間計時器仍在.
+- 盤點:`Grep "retry:|kind:" src/request.mjs`;`Grep "headers\.get|Retry-After" src`(只應有 JSDoc 之「Retry-After不讀」).
+- 測試:`api-request` Q1~Q4、Q8、Q9、Q13~Q17.
 
 ### R5 `saveTrades` 之失敗與停止
 
@@ -74,11 +75,12 @@
 
 - opt 之逐鍵讀取一律經 wsemi `getOptReader`(不自寫 `readIntOpt` 類),數字類以 `iseint`/`isenum` 判定,通過後轉為數值使用(數字字串可,`-0` 以 0 計);`opt.debug` 為 `true` 時警告(固定詞彙,不含輸入值).
 - 必須參數:`currency`、`kind`、`fdTrades`、`fp` 為非空字串(不含 NUL);`tStart`、`tEnd` 為毫秒時間戳且 `tEnd > tStart`;`dayStart` 為真實存在之 UTC 日.無效即拋(Promise 者 reject),先於任何連網與寫檔,訊息 `invalid <名稱>: must be <種類>`,不帶輸入值.
-- 給了而無效即拋(不改用預設)者:`hostHistory`、`hostLive`(下載來源)、`proxy`(網路出口,改用預設會直連)、`dayEnd`(下載範圍)、`moneyness`、`priceInCoin`、`minDte`(格之歸屬與權利金之意義)、`resolution`(取樣間隔).
+- 給了而無效即拋(不改用預設)者:`hostHistory`、`hostLive`(下載來源)、`dayEnd`(下載範圍)、`moneyness`、`priceInCoin`、`minDte`(格之歸屬與權利金之意義)、`resolution`(取樣間隔).
+- 給了即拋者(已移除之選項):`proxy`(網路出口;靜默忽略會使原本經代理之請求改為直連),任何非 `undefined`／`null` 之值皆拋固定訊息,見 R14.
 - 給了而無效改用預設者:`minGapMs`、`retryTimes`、`timeRetry`、`timeRetryMax`、`timeRequest`、`timeGrace`、`netFailTimes`、`count`.
-- opt 為 `null`、不可讀之 Proxy 皆視為未給;不改寫呼叫端之物件(代理之設定複製為新物件).
-- 盤點:`Grep "readHost|readProxy|readStrict|readInt|needStr|needRange" src`;`Grep "function readIntOpt|pickOpt" src`(應無).
-- 測試:`unit-aggregate` A4;`api-request` Q6;`api-download` D2、D6、D8、D9.
+- opt 為 `null`、不可讀之 Proxy 皆視為未給;不改寫呼叫端之物件.
+- 盤點:`Grep "readHost|rejectProxy|readStrict|readInt|needStr|needRange" src`;`Grep "function readIntOpt|pickOpt" src`(應無).
+- 測試:`unit-aggregate` A4;`api-request` Q6、Q10;`api-download` D2、D6、D8、D9.
 
 ### R9 彙整(純函式)
 
@@ -95,7 +97,8 @@
 
 ### R11 測試之配置與守則
 
-- 前綴 `unit-`、`api-`;假伺服器只聽 `127.0.0.1` 之系統配發埠(`test/tools/fakeServer.mjs`),不連外;測試設 `NO_PROXY` 使 axios 不因環境變數而走代理.
+- 前綴 `unit-`、`api-`;假伺服器只聽 `127.0.0.1` 之系統配發埠(`test/tools/fakeServer.mjs`),不連外;測試設 `NO_PROXY` 使內建之 `fetch` 於 `NODE_USE_ENV_PROXY=1` 之環境下不走代理.
+- 環境變數之代理須另起行程,以手動工具核對(不入 `npm test`):`node test/tools/envProxy.mjs`.
 - 暫存於 `test/_tmp/api-download/`,測完即刪;測試不寫 `./tmp/`.
 - 實連(Deribit 公開端點)不入自動測試,只在需要核對時手動實跑一次,以最小樣本(不得大量下載).
 - 變異:`test/tools/mutants.mjs`(鏡像副本,不改動套件內檔案;錨點不唯一報 ANCHOR-FAIL);每次改碼後重跑全部.
@@ -116,3 +119,14 @@
 - README 之區間語意只在〈Time ranges〉一處說明,各函式之列只寫「區間內」.
 - 盤點(各函式之端點判定處,皆應為 `< tEnd` 或 `≤ tEnd − 1`):`Grep "needRange|endInc|r\.ts <|t < b|p\[0\] <" src`(共 `trades.mjs` 之 `endInc`、`r.ts < b`、`t < b` 與 `volIndex.mjs` 之 `p[0] < b`);`Grep "<= b|\[tStart, tEnd\]" src README.md g-ETH.mjs`(應無;`<= endInc` 僅 `trades.mjs` 一處,`endInc` 即 `tEnd − 1`).
 - 測試:`api-download` D1(成交下載之迄點與起點)、D3(讀取之迄點、起點與跨日界之缺日)、D8(波動指數之半開邊界、相鄰區間相接、相鄰兩檔之資料列相接);變異 T02、T03、T15、T16、T18、V02、V03、V09~V12(`V10` 為改回含迄點).
+
+### R14 HTTP 用戶端:Node 內建之 `fetch`(主控 2026-11-30:以內建 fetch 取代 axios;1.0.6 之後之版本,破壞性變更)
+
+- **單一擁有者**:`src/request.mjs` 之 `once`(全套件唯一之 `fetch` 呼叫):`headers` 只帶 `Accept: application/json`、`redirect: 'manual'`、`signal`(`AbortController`);回應 `text()` 後自行 `JSON.parse`;任何 HTTP 狀態皆回傳而不拋.
+- **查詢字串須與 1.0.6(axios)逐字相同**(`encodeQuery`、`withQuery`):`encodeURIComponent` 後 `:`、`$`、`,` 還原,空白為 `+`;值為 `undefined`／`null` 之參數不帶,全部不帶時網址不加 `?`;無法編碼之值(孤立之代理碼元)於送出前拋錯,分類為 `network`.**不用 `URLSearchParams`**(與 axios 差 `! $ ' ( ) , : ~` 8 個字元,且把孤立之代理碼元換成 U+FFFD 後照送).唯一之差異為單引號:`fetch` 之網址解析固定編為 `%27`.
+- **逾時**:`timeRequest` 之逾時為 `timeout`;`fetch` 內建之閒置逾時(`UND_ERR_HEADERS_TIMEOUT`、`UND_ERR_BODY_TIMEOUT`,各 300 秒)亦歸 `timeout`;連線建立逾時(`UND_ERR_CONNECT_TIMEOUT`,10 秒,含 TLS 交握)歸 `network`.內建之三個上限無法以不加依賴之方式調整,`timeRequest` 大於 300000 者實際約 300 秒即中止(實測:1.0.6 於 305 秒收到回應而成功,現版約 304.5 秒 `timeout`;TLS 交握停滯,1.0.6 於 `timeRequest` 為 `timeout`,現版約 10.7 秒 `network`).
+- **代理**:`opt.proxy` 已移除,`WDwdataDeribit` 於建立時以 `rejectProxy`(`src/opts.mjs`)拒絕非 `undefined`／`null` 之值,訊息固定 `invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY`,先於連網;環境變數之代理只在 `NODE_USE_ENV_PROXY=1` 或 `--use-env-proxy` 時由 Node 套用(只認值 `1`;不讀 `ALL_PROXY`;只設 `HTTP_PROXY` 時 https 亦經該代理;經代理一律以 `CONNECT`).套件不得自行指定 `dispatcher` 或讀代理之環境變數.
+- **已知差異(內建行為,不修)**:fetch 規格封鎖之埠不送出(`network`);407 為 `network`(1.0.6 為 `httpError`);421 由 fetch 自動重送一次;101、204／304 帶本體、`Content-Length` 之後有多餘位元組、`compress` 編碼之處置依 fetch;回應之 `continuation` 若為物件或陣列(不合規之回應),續頁之查詢值為其字串形(1.0.6 依 axios 之巢狀序列化).README〈Breaking changes〉同步載明使用端會遇到者.
+- 盤點:`Grep "fetch\(" src`(只應在 `src/request.mjs` 一處呼叫);`Grep "redirect:" src`(只應為 `'manual'`);`Grep "dispatcher|HTTP_PROXY|undici|URLSearchParams" src`(只應有說明之註解與固定訊息).
+- 測試:`api-request` Q10(代理之拒)、Q12 與 Q18(查詢字串)、Q13(轉址與狀態)、Q14(本體)、Q15(逾時涵蓋本體)、Q16(Retry-After)、Q17(內建逾時之分類,以拋出同形錯誤之替身);`api-download` D9;手動 `node test/tools/envProxy.mjs`(環境變數之代理,6 案);變異 R14、R20~R35、Q01~Q09、W07、O01、O09~O11.
+- 改本條之實作時,以改前版之 src 複本與**自建之發布檔**兩者對同一假伺服器逐案比對請求紀錄、回傳、事件、等待與落檔(對拍工具不入版控;作法見經驗檔).1.0.6 之發布檔(`main` 所指)打包 axios 之瀏覽器版(實際經內建 `fetch`),`opt.proxy` 與代理之環境變數在其中本就不生效,行為與其 src 不同.

@@ -49,7 +49,7 @@ let sendJson = (res, status, obj, headers = {}) => {
 }
 
 
-//withNoProxy, 使axios不因環境變數(HTTP_PROXY等)而改走代理: 設定NO_PROXY, 回還原函數
+//withNoProxy, 使內建之fetch於NODE_USE_ENV_PROXY=1之環境下不因HTTP_PROXY等而改走代理: 設定NO_PROXY(執行中設定即生效), 回還原函數
 let withNoProxy = () => {
     let keys = ['NO_PROXY', 'no_proxy']
     let old = keys.map((k) => process.env[k])

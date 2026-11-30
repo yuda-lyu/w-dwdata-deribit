@@ -45,11 +45,29 @@
     
     <section>
         <article>
-            <pre class="prettyprint source linenums"><code>import axios from 'axios'
-import getOptReader from 'wsemi/src/getOptReader.mjs'
+            <pre class="prettyprint source linenums"><code>import getOptReader from 'wsemi/src/getOptReader.mjs'
 import getTrace from 'wsemi/src/getTrace.mjs'
 import timers from './timers.mjs'
 import { readInt } from './opts.mjs'
+
+
+//IDLE_TIMEOUTS, fetch內建之閒置逾時(等回應標頭、本體之兩段資料之間，各300秒)之錯誤代碼; 與timeRequest之逾時同歸timeout
+const IDLE_TIMEOUTS = ['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']
+
+
+//encodeQuery, 查詢字串之鍵與值之編碼, 與1.0.6(axios)逐字相同: encodeURIComponent後':'、'$'、','還原為原字元, 空白為'+'
+//不用URLSearchParams(另會編碼 ! $ ' ( ) , : ~); 唯一之送出差異為單引號: fetch解析網址時固定將查詢字串內之'編為%27
+let encodeQuery = (v) => encodeURIComponent(v).replace(/%3A/g, ':').replace(/%24/g, '$').replace(/%2C/g, ',').replace(/%20/g, '+')
+
+
+//withQuery, 網址(不帶查詢)加上查詢字串; 值為undefined、null者不帶
+let withQuery = (url, params) => {
+    let qs = Object.entries(params || {})
+        .filter(([, v]) => v !== undefined &amp;&amp; v !== null)
+        .map(([k, v]) => `${encodeQuery(k)}=${encodeQuery(v)}`)
+        .join('&amp;')
+    return qs === '' ? url : `${url}?${qs}`
+}
 
 
 /**
@@ -57,7 +75,7 @@ import { readInt } from './opts.mjs'
  * kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result，例如代理之HTML頁面)、'rateLimited'(429或錯誤代碼10028)、'maintenance'(503，交易所維護)、'badRequest'(400，參數有誤)、'httpError'(其餘之HTTP狀態，5xx重試，其餘不重試)、'timeout'(逾時)、'network'(連線錯誤等無回應)。
  *
  * @function classifyResult
- * @param {Object} r - { status, json, err, aborted }，status為HTTP狀態(無回應時null)，json為解析後之回應本文(無法解析時null)，err為連線層錯誤，aborted為是否因逾時而中止
+ * @param {Object} r - { status, json, err, aborted }，status為HTTP狀態(無回應或本文未收完時null)，json為解析後之回應本文(無法解析時null)，err為連線層錯誤，aborted為是否因逾時而中止
  * @returns {Object} 回傳物件 { kind, httpStatus, code, retry }，code為回應內錯誤物件之數字代碼(無則null)，retry為是否重試
  */
 let classifyResult = (r) => {
@@ -90,7 +108,8 @@ let classifyResult = (r) => {
 
 
 /**
- * 建立請求端(內部使用)：相鄰兩次請求之起始至少相隔minGapMs(同一請求端之並行呼叫共用此節流)；失敗時重試retryTimes次，第i次前等待timeRetry*3^(i-1)毫秒(不超過timeRetryMax)。
+ * 建立請求端(內部使用)：以Node內建之fetch送GET(帶Accept: application/json，不跟隨轉址；是否經代理依Node之設定，須設環境變數NODE_USE_ENV_PROXY=1或啟動參數--use-env-proxy才讀HTTPS_PROXY等)。
+ * 相鄰兩次請求之起始至少相隔minGapMs(同一請求端之並行呼叫共用此節流)；失敗時重試retryTimes次，第i次前等待timeRetry*3^(i-1)毫秒(不超過timeRetryMax；回應之Retry-After不讀)。
  * 選項為執行參數：undefined與null視為未給(用預設)，給了而無效(非整數、Infinity、'0x10'、負數、超出範圍等)改用預設，不拋錯；整數類接受數字字串並轉為數值。opt.debug為true時另輸出警告(不含輸入值)。
  * 觀察回調opt.onTrace(同步、凍結之事件、拋錯忽略)之事件：{ type: 'throttle', wait }(節流而等待)、{ type: 'attempt', attempt, kind, httpStatus }(每次請求後)、{ type: 'retry', attempt, wait, kind }(重試前之等待)。
  *
@@ -102,10 +121,9 @@ let classifyResult = (r) => {
  * @param {Integer} [opt.timeRetryMax=60000] - 每次重試等待之上限毫秒數(非負整數，上限2147483647)
  * @param {Integer} [opt.timeRequest=60000] - 單一請求之逾時毫秒數(正整數，上限2147483647，自送出至收完回應)
  * @param {Function} [opt.onTrace] - 觀察回調
- * @param {Object} [proxy] - 已檢測之axios proxy設定 { protocol, host, port, auth }，未給則依axios之預設(含環境變數)
  * @returns {Object} 回傳物件 { getResult(url, params), stats, trace }，getResult resolve回應之result，失敗時reject Error(帶kind、httpStatus、code、attempts；訊息不帶網址與參數)，stats為 { requests }(累計送出之請求數)，trace為getTrace之通知函數(未給onTrace時為null，供同套件內其他模組送出事件)
  */
-let makeClient = (opt = {}, proxy = undefined) => {
+let makeClient = (opt = {}) => {
     let rd = getOptReader('w-dwdata-deribit request', opt)
     let minGapMs = readInt(rd, 'minGapMs', 220, { use: 'timer' }, 'an integer between 0 and 2147483647', '220')
     let retryTimes = readInt(rd, 'retryTimes', 3, { use: 'count' }, 'a non-negative integer', '3')
@@ -136,22 +154,15 @@ let makeClient = (opt = {}, proxy = undefined) => {
             ac.abort()
         }, timeRequest)
         try {
-            let cfg = {
-                params,
+            let r = await fetch(withQuery(url, params), {
                 headers: { Accept: 'application/json' },
-                responseType: 'text',
-                transformResponse: [(d) => d],
+                redirect: 'manual',
                 signal: ac.signal,
-                validateStatus: () => true,
-                maxRedirects: 0,
-            }
-            if (proxy) {
-                cfg.proxy = proxy
-            }
-            let r = await axios.get(url, cfg)
+            })
+            let text = await r.text()
             let json = null
             try {
-                json = JSON.parse(r.data)
+                json = JSON.parse(text)
             }
             catch (err) {
                 json = null
@@ -159,7 +170,8 @@ let makeClient = (opt = {}, proxy = undefined) => {
             return { status: r.status, json, err: null, aborted: false }
         }
         catch (err) {
-            return { status: null, json: null, err, aborted: ac.signal.aborted }
+            let idle = Boolean(err &amp;&amp; err.cause &amp;&amp; IDLE_TIMEOUTS.includes(err.cause.code))
+            return { status: null, json: null, err, aborted: ac.signal.aborted || idle }
         }
         finally {
             timers.cancel(timer)
@@ -216,7 +228,7 @@ export default makeClient
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Nov 30 2026 11:57:46 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Nov 30 2026 15:31:46 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

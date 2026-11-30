@@ -12,7 +12,7 @@ import { fileURLToPath } from 'url'
 let ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 let MOCHA = path.join(ROOT, 'node_modules', 'mocha', 'bin', 'mocha.js')
 
-//變異表: { id, file, find, replace, note }
+//變異表: { id, file, find, replace, note }; 須同時改多處者以edits: [[find, replace], …]代替find與replace(各錨點皆須恰出現一次)
 let M = [
     //request.mjs
     { id: 'R01', file: 'src/request.mjs', find: `if (s === 429 || code === 10028) {`, replace: `if (s === 429) {`, note: '流量限制代碼10028(HTTP 200)不歸rateLimited' },
@@ -28,8 +28,7 @@ let M = [
     { id: 'R11', file: 'src/request.mjs', find: `'minGapMs', 220,`, replace: `'minGapMs', 0,`, note: '預設節流' },
     { id: 'R12', file: 'src/request.mjs', find: `'retryTimes', 3,`, replace: `'retryTimes', 2,`, note: '預設重試次數' },
     { id: 'R13', file: 'src/request.mjs', find: `'timeRetry', 1000,`, replace: `'timeRetry', 500,`, note: '預設退避基數' },
-    { id: 'R14', file: 'src/request.mjs', find: `maxRedirects: 0,`, replace: `maxRedirects: 5,`, note: '跟隨轉址' },
-    { id: 'R15', file: 'src/request.mjs', find: `if (proxy) {`, replace: `if (false) {`, note: '不傳代理' },
+    { id: 'R14', file: 'src/request.mjs', find: `redirect: 'manual',`, replace: `redirect: 'follow',`, note: '跟隨轉址' },
     { id: 'R16', file: 'src/request.mjs', find: `stats.requests++`, replace: `stats.requests += 0`, note: '請求數不累計' },
     { id: 'R17', file: 'src/request.mjs', find: `i + 1}]`, replace: `i}]`, note: '失敗訊息之嘗試次數' },
     { id: 'R18', file: 'src/request.mjs', find: `e.code = c.code`, replace: `e.code = null`, note: '失敗物件之代碼' },
@@ -38,6 +37,27 @@ let M = [
     { id: 'R21', file: 'src/request.mjs', find: `timers.cancel(timer)`, replace: `0`, note: '請求結束不取消逾時之計時器' },
     { id: 'R22', file: 'src/request.mjs', find: `signal: ac.signal,`, replace: ``, note: '請求不帶中止訊號' },
     { id: 'R23', file: 'src/request.mjs', find: `}, timeRequest)`, replace: `}, timeRequest + 1)`, note: '逾時之毫秒數多1(登記之到期時刻不符)' },
+    { id: 'R24', file: 'src/request.mjs', find: `redirect: 'manual',`, replace: ``, note: '不指定轉址之處置(預設為跟隨)' },
+    { id: 'R25', file: 'src/request.mjs', find: `redirect: 'manual',`, replace: `redirect: 'error',`, note: '轉址視為連線錯誤' },
+    { id: 'R26', file: 'src/request.mjs', find: `                json = null\n`, replace: `                throw err\n`, note: 'JSON解析失敗歸為network' },
+    { id: 'R27', file: 'src/request.mjs', find: `return { kind: 'invalidResponse', httpStatus: s, code, retry: true }`, replace: `return { kind: 'invalidResponse', httpStatus: s, code, retry: false }`, note: '非JSON之2xx不重試' },
+    { id: 'R28', file: 'src/request.mjs', find: `return { kind: 'invalidResponse', httpStatus: s, code, retry: true }`, replace: `return { kind: 'httpError', httpStatus: s, code, retry: true }`, note: '非JSON之2xx歸為httpError' },
+    { id: 'R29', file: 'src/request.mjs', find: `let text = await r.text()`, replace: `let text = await r.text().catch(() => '')`, note: '本體讀取失敗當作空本體' },
+    { id: 'R30', file: 'src/request.mjs', find: `let text = await r.text()`, replace: `timers.cancel(timer)\n            let text = await r.text()`, note: '收到標頭即取消逾時之計時器(逾時不涵蓋本體)' },
+    { id: 'R31', file: 'src/request.mjs', find: `aborted: ac.signal.aborted || idle }`, replace: `aborted: ac.signal.aborted }`, note: '內建之閒置逾時不歸timeout' },
+    { id: 'R32', file: 'src/request.mjs', find: `'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']`, replace: `'UND_ERR_HEADERS_TIMEOUT']`, note: '本體閒置逾時漏列' },
+    { id: 'R33', file: 'src/request.mjs', find: `'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']`, replace: `'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT']`, note: '連線建立逾時歸為timeout' },
+    { id: 'R34', file: 'src/request.mjs', edits: [[`return { status: r.status, json, err: null, aborted: false }`, `return { status: r.status, json, err: null, aborted: false, after: Number(r.headers && r.headers.get('retry-after')) * 1000 }`], [`let w = Math.min(timeRetry * (3 ** (i - 1)), timeRetryMax)`, `let w = r.after > 0 ? r.after : Math.min(timeRetry * (3 ** (i - 1)), timeRetryMax)`]], note: '改為依Retry-After等待' },
+    { id: 'R35', file: 'src/request.mjs', find: `headers: { Accept: 'application/json' },`, replace: ``, note: '不帶Accept標頭' },
+    { id: 'Q01', file: 'src/request.mjs', find: `.replace(/%3A/g, ':')`, replace: ``, note: '查詢字串之冒號被編碼' },
+    { id: 'Q02', file: 'src/request.mjs', find: `.replace(/%24/g, '$')`, replace: ``, note: '查詢字串之$被編碼' },
+    { id: 'Q03', file: 'src/request.mjs', find: `.replace(/%2C/g, ',')`, replace: ``, note: '查詢字串之逗號被編碼' },
+    { id: 'Q04', file: 'src/request.mjs', find: `.replace(/%20/g, '+')`, replace: ``, note: '查詢字串之空白為%20' },
+    { id: 'Q05', file: 'src/request.mjs', find: `return qs === '' ? url : \`\${url}?\${qs}\``, replace: `return qs === '' ? url : \`\${url}?\${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null))}\``, note: '改用URLSearchParams之序列化' },
+    { id: 'Q06', file: 'src/request.mjs', find: `.filter(([, v]) => v !== undefined && v !== null)`, replace: ``, note: 'undefined、null之參數照帶' },
+    { id: 'Q07', file: 'src/request.mjs', find: `\${encodeQuery(k)}=`, replace: `\${k}=`, note: '鍵不編碼' },
+    { id: 'Q08', file: 'src/request.mjs', find: `=\${encodeQuery(v)}`, replace: `=\${v}`, note: '值不編碼' },
+    { id: 'Q09', file: 'src/request.mjs', find: `return qs === '' ? url : `, replace: `return `, note: '無參數時仍加?' },
 
     //trades.mjs
     { id: 'T01', file: 'src/trades.mjs', find: `if (!seen.has(t.trade_id)) {`, replace: `if (true) {`, note: '不以編號去重' },
@@ -108,12 +128,16 @@ let M = [
     { id: 'W05', file: 'src/WDwdataDeribit.mjs', find: `downloadTrades(client, hostHistory,`, replace: `downloadTrades(client, hostLive,`, note: '逐筆成交之下載走即時主機' },
     { id: 'W06', file: 'src/WDwdataDeribit.mjs', find: `saveVolIndex(client, hostLive,`, replace: `saveVolIndex(client, hostHistory,`, note: '波動指數之存檔走歷史主機' },
 
+    { id: 'W07', file: 'src/WDwdataDeribit.mjs', find: `    rejectProxy(rd)\n`, replace: ``, note: '拿掉opt.proxy之拒' },
+
     //opts.mjs
-    { id: 'O01', file: 'src/opts.mjs', find: ` || !iseint(port, { use: 'port' })) {`, replace: `) {`, note: '代理之埠不檢測' },
+    { id: 'O01', file: 'src/opts.mjs', find: `if (v !== undefined && v !== null) {`, replace: `if (v) {`, note: '假值之opt.proxy不拒' },
+    { id: 'O09', file: 'src/opts.mjs', find: `if (v !== undefined && v !== null) {`, replace: `if (typeof v === 'object' && v !== null) {`, note: '只拒物件之opt.proxy' },
+    { id: 'O10', file: 'src/opts.mjs', find: `if (v !== undefined && v !== null) {`, replace: `if (v !== undefined) {`, note: 'opt.proxy為null亦拒' },
+    { id: 'O11', file: 'src/opts.mjs', find: `use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY')`, replace: `use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY: ' + String(v))`, note: '拒絕之訊息帶輸入值' },
     { id: 'O02', file: 'src/opts.mjs', find: `u.username !== '' || u.password !== '' || `, replace: ``, note: '主機網址可帶帳密' },
     { id: 'O03', file: 'src/opts.mjs', find: ` || u.search !== '' || u.hash !== ''`, replace: ``, note: '主機網址可帶查詢與片段' },
     { id: 'O04', file: 'src/opts.mjs', find: `(u.protocol !== 'http:' && u.protocol !== 'https:') || `, replace: ``, note: '主機網址不限http(s)' },
-    { id: 'O05', file: 'src/opts.mjs', find: `/^https?:?$/.test(protocol)`, replace: `true`, note: '代理協定不檢測' },
     { id: 'O06', file: 'src/opts.mjs', find: `.replace(/\\/+$/, '')`, replace: ``, note: '主機之尾端斜線不去除' },
     { id: 'O07', file: 'src/opts.mjs', find: `if (!(b > a)) {`, replace: `if (!(b >= a)) {`, note: '起訖相等不拋' },
     { id: 'O08', file: 'src/opts.mjs', find: `return n === 0 ? 0 : n`, replace: `return n`, note: '-0不歸0' },
@@ -168,15 +192,15 @@ for (let m of M) {
     let fp = path.join(mirror, m.file)
     let orig = fs.readFileSync(fp, 'utf8')
     let crlf = orig.includes('\r\n')
-    let find = crlf ? m.find.replace(/\n/g, '\r\n') : m.find
-    let rep = crlf ? m.replace.replace(/\n/g, '\r\n') : m.replace
-    let n = orig.split(find).length - 1
-    if (n !== 1) {
-        res.push({ id: m.id, status: 'ANCHOR-FAIL', note: `${m.note} (錨點出現${n}次)` })
-        console.log(`${m.id} ANCHOR-FAIL x${n} ${m.note}`)
+    let eol = (s) => (crlf ? s.replace(/\n/g, '\r\n') : s)
+    let edits = (m.edits || [[m.find, m.replace]]).map(([a, b]) => [eol(a), eol(b)])
+    let counts = edits.map(([a]) => orig.split(a).length - 1)
+    if (counts.some((n) => n !== 1)) {
+        res.push({ id: m.id, status: 'ANCHOR-FAIL', note: `${m.note} (錨點出現${counts.join('、')}次)` })
+        console.log(`${m.id} ANCHOR-FAIL x${counts.join(',')} ${m.note}`)
         continue
     }
-    fs.writeFileSync(fp, orig.replace(find, () => rep), 'utf8')
+    fs.writeFileSync(fp, edits.reduce((s, [a, b]) => s.replace(a, () => b), orig), 'utf8')
     let r = run()
     fs.writeFileSync(fp, orig, 'utf8')
     let status = r.passing + r.failing === 0 ? 'UNDECIDED' : r.code !== 0 ? 'KILLED' : 'SURVIVED'

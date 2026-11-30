@@ -1,5 +1,5 @@
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import { readHost, readProxy } from './opts.mjs'
+import { readHost, rejectProxy } from './opts.mjs'
 import { makeClient } from './request.mjs'
 import { parseInstrument, downloadTrades, saveTrades, readTrades } from './trades.mjs'
 import { aggregateTrades, summarizeCells } from './aggregate.mjs'
@@ -10,14 +10,15 @@ import { downloadVolIndex, saveVolIndex } from './volIndex.mjs'
  * 建立Deribit公開行情之下載器(不需金鑰，只送公開之查詢參數)：選擇權逐筆成交之每日檔、彙整為格與每日基本量、隱含波動指數。
  * 同一下載器之並行呼叫共用同一個節流(相鄰兩次請求之起始至少相隔opt.minGapMs)，故可同時對不同日期範圍呼叫saveTrades。
  *
- * 選項檢測：決定下載來源與網路出口者(hostHistory、hostLive、proxy)給了而無效即拋(訊息為'invalid opt.<名稱>: must be <種類>'，不帶輸入值)，不改用預設；
+ * 選項檢測：決定下載來源者(hostHistory、hostLive)給了而無效即拋(訊息為'invalid opt.<名稱>: must be <種類>'，不帶輸入值)，不改用預設；
+ * opt.proxy已移除：給了(非undefined、null)即拋'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY'(先於任何連網)。
+ * 以Node內建之fetch送出請求；經代理時須設環境變數NODE_USE_ENV_PROXY=1(或啟動參數--use-env-proxy，Node 24)並設HTTPS_PROXY，否則直連。
  * 其餘為執行參數(minGapMs、retryTimes、timeRetry、timeRetryMax、timeRequest)，undefined與null視為未給(用預設)，給了而無效改用預設，不拋錯，opt.debug為true時另輸出警告(不含輸入值)，整數類接受數字字串並轉為數值。
  *
  * @function WDwdataDeribit
  * @param {Object} [opt={}] - 設定參數
  * @param {String} [opt.hostHistory='https://history.deribit.com'] - 歷史成交之主機(涵蓋全部期間含最近2小時)，須為http(s)網址且不帶帳密、查詢與片段
  * @param {String} [opt.hostLive='https://www.deribit.com'] - 波動指數之主機(歷史主機無此端點)，限制同hostHistory
- * @param {Object} [opt.proxy] - 代理伺服器設定，符合axios proxy格式 { protocol, host, port, auth }，未給則依axios之預設(含環境變數)
  * @param {Integer} [opt.minGapMs=220] - 相鄰兩次請求之起始最小間隔毫秒數(非負整數，上限2147483647)
  * @param {Integer} [opt.retryTimes=3] - 請求失敗後之重試次數(非負整數)，0代表不重試
  * @param {Integer} [opt.timeRetry=1000] - 第i次重試前等待timeRetry*3^(i-1)毫秒(預設1、3、9秒；非負整數，上限2147483647)，每次等待不超過timeRetryMax
@@ -55,8 +56,8 @@ let WDwdataDeribit = (opt = {}) => {
     let rd = getOptReader('w-dwdata-deribit', opt)
     let hostHistory = readHost(rd, 'hostHistory', 'https://history.deribit.com')
     let hostLive = readHost(rd, 'hostLive', 'https://www.deribit.com')
-    let proxy = readProxy(rd)
-    let client = makeClient(opt, proxy)
+    rejectProxy(rd)
+    let client = makeClient(opt)
 
     /**
      * 以使用端之日界取用：[tStart, tEnd)內之成交(自每日檔) → 格 → 基本量；範圍內有尚未下載之UTC日者complete為false。

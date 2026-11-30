@@ -1,7 +1,10 @@
-//w-dwdata-deribit: 請求端(節流、逾時、重試與分類、代理、觀察回調); 以本機假伺服器(只聽127.0.0.1之系統配發埠)與假時鐘核對, 等待以事件(onTrace)與假時鐘之sleeps核對, 不以實際延時
-//逾時之案(Q8)為真實之計時器: 以伺服器端之連線關閉事件為同步點, 只斷言語意(分類為timeout), 不斷言耗時
+//w-dwdata-deribit: 請求端(Node內建之fetch: 查詢字串、節流、逾時、重試與分類、轉址、本體之讀取、已移除之opt.proxy、觀察回調); 以本機假伺服器(只聽127.0.0.1之系統配發埠)與假時鐘核對, 等待以事件(onTrace)與假時鐘之sleeps核對, 不以實際延時
+//逾時之案(Q8、Q15)以事件(伺服器已收到請求、回應標頭已到)為同步點, 再於假時鐘觸發逾時, 只斷言語意(分類為timeout), 不斷言耗時
+//環境變數之代理(NODE_USE_ENV_PROXY=1)須另起行程, 以手動工具核對: node test/tools/envProxy.mjs
 import assert from 'assert'
+import zlib from 'zlib'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import WDwdataDeribit from '../src/WDwdataDeribit.mjs'
 import { makeClient, classifyResult } from '../src/request.mjs'
 import timers from '../src/timers.mjs'
 import { installFakeClock } from './tools/fakeClock.mjs'
@@ -341,32 +344,52 @@ describe('api-request', function() {
         await s2.close()
         let evs = []
         let c = makeClient({ minGapMs: 0, retryTimes: 2, timeRetry: 1, onTrace: (e) => evs.push(e) })
-        await assert.rejects(() => c.getResult(`${dead}/api/v2/public/x`, {}), (e) => e.kind === 'network' && e.httpStatus === null && e.attempts === 3 && !/127\.0\.0\.1/.test(e.message))
+        await assert.rejects(() => c.getResult(`${dead}/api/v2/public/x`, { secretParam: 'sec-ret-123' }), (e) => e.kind === 'network' && e.httpStatus === null && e.attempts === 3 && e.message === 'request failed: kind[network] status[null] attempts[3]' && e.cause === undefined)
         assert.deepStrictEqual(kinds(evs).map((x) => x[1]), ['network', 'network', 'network'])
         assert.deepStrictEqual(waits(evs).map((x) => x[1]), [1, 3])
     })
 
-    it('Q10 代理: 給了proxy即經代理送出(絕對網址與Proxy-Authorization), 未經代理時不帶', async function() {
+    it('Q10 opt.proxy已移除: 給了(非undefined、null)即拋固定訊息(不帶值)且不送任何請求; undefined、null、未給照常直連', async function() {
+        let msg = 'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY'
         let seen = []
         let px = await startServer((req, res) => {
-            seen.push({ url: req.url, host: req.headers.host, auth: req.headers['proxy-authorization'] || null })
+            seen.push(req.url)
             sendJson(res, 200, { jsonrpc: '2.0', result: { via: 'proxy' } })
         })
         try {
-            let c = makeClient({ minGapMs: 0 }, { protocol: 'http', host: '127.0.0.1', port: px.port, auth: { username: 'u', password: 'p' } })
-            let r = await c.getResult('http://deribit-proxy-test.invalid/api/v2/public/x', { a: 1, b: 'q w' })
-            assert.deepStrictEqual(r, { via: 'proxy' })
-            assert.ok(seen.length === 1 && seen[0].url.startsWith('http://deribit-proxy-test.invalid/api/v2/public/x?a=1&b=q') && seen[0].host === 'deribit-proxy-test.invalid', `代理收到之請求不符 ${JSON.stringify(seen)}`)
-            assert.ok(seen[0].auth === `Basic ${Buffer.from('u:p').toString('base64')}`, `Proxy-Authorization不符 ${seen[0].auth}`)
+            let secret = 'sec-ret-proxy'
+            let bads = [
+                { protocol: 'http', host: '127.0.0.1', port: px.port, auth: { username: 'u', password: secret } }, //1.0.6之有效格式
+                { host: '127.0.0.1', port: px.port },
+                `http://u:${secret}@127.0.0.1:${px.port}`, //字串
+                {}, //無效物件
+                { host: secret },
+                [], [secret], false, true, 0, 1, '', NaN, () => {}, Symbol(secret),
+            ]
+            for (let i = 0; i < bads.length; i++) {
+                let o = { minGapMs: 0, hostHistory: srv.host, hostLive: srv.host, proxy: bads[i] }
+                assert.throws(() => WDwdataDeribit(o), (e) => e.message === msg && e.cause === undefined, `第${i}種proxy應拒`)
+            }
+            assert.ok(srv.requests.length === 0 && seen.length === 0, `拒絕時不應送出任何請求 ${srv.requests.length} ${seen.length}`)
+
+            //undefined、null、未給: 照常(直連目標); 讀取拋錯之存取器視為未給(同其他選項)
+            let unreadable = {
+                minGapMs: 0,
+                hostHistory: srv.host,
+                get proxy() {
+                    throw new Error('x')
+                },
+            }
+            let goods = [{ minGapMs: 0, hostHistory: srv.host, proxy: undefined }, { minGapMs: 0, hostHistory: srv.host, proxy: null }, { minGapMs: 0, hostHistory: srv.host }, unreadable]
+            for (let o of goods) {
+                S.plan.push((req, res) => sendJson(res, 200, { jsonrpc: '2.0', result: { trades: [], has_more: false } }))
+                assert.deepStrictEqual(await WDwdataDeribit(o).downloadTrades('ETH', 'option', 1000, 2000), { trades: [], pages: 1 })
+            }
+            assert.ok(srv.requests.length === goods.length && seen.length === 0, '未給proxy應直連')
         }
         finally {
             await px.close()
         }
-
-        //未給proxy: 直連, 不經代理
-        let before = srv.requests.length
-        assert.deepStrictEqual(await makeClient({ minGapMs: 0 }).getResult(url(), {}), { v: 1 })
-        assert.ok(srv.requests.length === before + 1 && seen.length === 1, '未給proxy應直連')
     })
 
     it('Q11 預設之時鐘: now為牆上時鐘、mono為單調時鐘、sleep為真實之計時器(還原假時鐘後)', async function() {
@@ -391,5 +414,198 @@ describe('api-request', function() {
         timers.cancel(h)
         await timers.sleep(10)
         assert.ok(called === 0, '取消之計時器不應呼叫fn')
+    })
+
+    it('Q12 查詢字串與標頭: 逐字同1.0.6(: $ , 與 ! ( ) * ~ 不編碼, 空白為+, 其餘編碼); undefined與null之參數不帶; Accept為application/json', async function() {
+        let wdd = WDwdataDeribit({ minGapMs: 0, hostHistory: srv.host, hostLive: srv.host })
+        let T = () => S.plan.push((req, res) => sendJson(res, 200, { jsonrpc: '2.0', result: { trades: [], has_more: false } }))
+        let V = () => S.plan.push((req, res) => sendJson(res, 200, { jsonrpc: '2.0', result: { data: [], continuation: null } }))
+        let a = Date.UTC(2024, 2, 1)
+        let b = a + 86400000
+
+        //各入口之合法請求: 整個路徑與查詢字串
+        T()
+        await wdd.downloadTrades('ETH', 'option', a, b)
+        V()
+        await wdd.downloadVolIndex('BTC', a, b)
+        V()
+        await wdd.downloadVolIndex('ETH', a, b, { resolution: '1D' })
+        assert.deepStrictEqual(srv.requests.map((q) => q.url), [
+            '/api/v2/public/get_last_trades_by_currency_and_time?currency=ETH&kind=option&start_timestamp=1709251200000&end_timestamp=1709337599999&count=10000&sorting=asc',
+            '/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=1709251200000&end_timestamp=1709337600000&resolution=3600',
+            '/api/v2/public/get_volatility_index_data?currency=ETH&start_timestamp=1709251200000&end_timestamp=1709337600000&resolution=1D',
+        ])
+        assert.ok(srv.requests.every((q) => q.method === 'GET' && q.headers.accept === 'application/json'), '方法與Accept標頭不符')
+
+        //特殊字元之幣別與種類(各字元之編碼逐一可見; 單引號見Q18)
+        srv.requests.length = 0
+        T()
+        await wdd.downloadTrades(' !"#$%&()*+,-./:;<=>?@[\\]^_`{|}~中😀', 'a b+c%20d\n', a, b)
+        assert.strictEqual(srv.requests[0].url, '/api/v2/public/get_last_trades_by_currency_and_time?currency=+!%22%23$%25%26()*%2B,-.%2F:%3B%3C%3D%3E%3F%40%5B%5C%5D%5E_%60%7B%7C%7D~%E4%B8%AD%F0%9F%98%80&kind=a+b%2Bc%2520d%0A&start_timestamp=1709251200000&end_timestamp=1709337599999&count=10000&sorting=asc')
+
+        //鍵亦編碼; undefined、null不帶, false、0、空字串照帶; 全部不帶或未給時網址不加?
+        let c = makeClient({ minGapMs: 0 })
+        srv.requests.length = 0
+        await c.getResult(url(), { 'k y': ':,$', 'u': undefined, 'n': null, 't': true, 'f': false, 'z': -0, 'e': '' })
+        await c.getResult(url(), { u: undefined, n: null })
+        await c.getResult(url(), {})
+        await c.getResult(url())
+        assert.deepStrictEqual(srv.requests.map((q) => q.url), ['/api/v2/public/x?k+y=:,$&t=true&f=false&z=0&e=', '/api/v2/public/x', '/api/v2/public/x', '/api/v2/public/x'])
+
+        //無法編碼之值(孤立之代理碼元): 不送出請求, 分類為network(同1.0.6)
+        srv.requests.length = 0
+        let c0 = makeClient({ minGapMs: 0, retryTimes: 1 })
+        await assert.rejects(() => c0.getResult(url(), { a: 'x\u{d800}y' }), (e) => e.kind === 'network' && e.httpStatus === null && e.attempts === 2)
+        assert.ok(srv.requests.length === 0, '無法編碼時不應送出請求')
+    })
+
+    it('Q13 轉址與狀態碼: 301/302/303/307/308帶Location皆不跟隨(目標0請求); 401、403、408、304、501依HTTP狀態分類', async function() {
+        let other = await startServer((req, res) => sendJson(res, 200, { jsonrpc: '2.0', result: { via: 'redirect' } }))
+        try {
+            let c = makeClient({ minGapMs: 0, retryTimes: 0 })
+            for (let st of [300, 301, 302, 303, 307, 308]) {
+                S.plan.push((req, res) => {
+                    res.writeHead(st, { Location: `${other.host}/other` })
+                    res.end()
+                })
+                await assert.rejects(() => c.getResult(url(), {}), (e) => e.kind === 'httpError' && e.httpStatus === st && e.attempts === 1, `轉址${st}之分類不符`)
+            }
+            assert.ok(other.requests.length === 0, '轉址不應被跟隨')
+
+            //本體為result之轉址仍不視為成功
+            S.plan.push((req, res) => sendJson(res, 307, { jsonrpc: '2.0', result: { v: 9 } }, { Location: `${other.host}/other` }))
+            await assert.rejects(() => c.getResult(url(), {}), (e) => e.kind === 'httpError' && e.httpStatus === 307)
+        }
+        finally {
+            await other.close()
+        }
+
+        let c = makeClient({ minGapMs: 0, retryTimes: 0 })
+        for (let [st, kind] of [[304, 'httpError'], [401, 'httpError'], [403, 'httpError'], [408, 'httpError'], [501, 'httpError'], [503, 'maintenance']]) {
+            srv.requests.length = 0
+            S.plan.push((req, res) => {
+                res.writeHead(st, st === 401 ? { 'WWW-Authenticate': 'Basic realm="x"' } : {})
+                res.end()
+            })
+            await assert.rejects(() => c.getResult(url(), {}), (e) => e.kind === kind && e.httpStatus === st && e.attempts === 1, `狀態${st}之分類不符`)
+            assert.ok(srv.requests.length === 1, `狀態${st}應只送一次請求`)
+        }
+    })
+
+    it('Q14 回應本體: 本體未收完即斷線(任何狀態)為network且httpStatus為null; BOM與壓縮之JSON照常解析; 非JSON依狀態分類', async function() {
+        let truncated = (st) => (req, res) => {
+            res.writeHead(st, { 'Content-Type': 'application/json', 'Content-Length': 100 })
+            res.write('{"result"', () => res.socket.destroy())
+        }
+        for (let st of [200, 429, 500]) {
+            let evs = []
+            let c = makeClient({ minGapMs: 0, retryTimes: 1, onTrace: (e) => evs.push(e) })
+            S.plan.push(truncated(st), truncated(st))
+            await assert.rejects(() => c.getResult(url(), {}), (e) => e.kind === 'network' && e.httpStatus === null && e.code === null && e.attempts === 2, `本體中斷(${st})之分類不符`)
+            assert.deepStrictEqual(kinds(evs), [[1, 'network', null], [2, 'network', null]])
+        }
+
+        //BOM、gzip、br
+        let c = makeClient({ minGapMs: 0, retryTimes: 0 })
+        let body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', result: { s: '中' } }))
+        let raw = (buf, hd = {}) => (req, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json', ...hd })
+            res.end(buf)
+        }
+        for (let [label, step] of [['bom', raw(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), body]))], ['gzip', raw(zlib.gzipSync(body), { 'Content-Encoding': 'gzip' })], ['br', raw(zlib.brotliCompressSync(body), { 'Content-Encoding': 'br' })]]) {
+            S.plan.push(step)
+            assert.deepStrictEqual(await c.getResult(url(), {}), { s: '中' }, `${label}之解析不符`)
+        }
+
+        //非JSON或空本體: 2xx為invalidResponse, 其餘依狀態
+        for (let [st, text, kind] of [[200, '<html></html>', 'invalidResponse'], [200, '', 'invalidResponse'], [201, '{"result":', 'invalidResponse'], [500, '<html></html>', 'httpError'], [400, '<html></html>', 'badRequest'], [429, '', 'rateLimited']]) {
+            S.plan.push((req, res) => {
+                res.writeHead(st, { 'Content-Type': 'text/html' })
+                res.end(text)
+            })
+            await assert.rejects(() => c.getResult(url(), {}), (e) => e.kind === kind && e.httpStatus === st, `非JSON(${st})之分類不符`)
+        }
+    })
+
+    it('Q15 逾時涵蓋本體: 回應標頭已到而本體未收完時, 逾時之計時器仍在, 觸發後分類為timeout', async function() {
+        let origFetch = globalThis.fetch
+        let onHead = null
+        let headSeen = new Promise((resolve) => {
+            onHead = resolve
+        })
+
+        //只觀察: 原樣呼叫內建之fetch, 回應標頭到時通知
+        globalThis.fetch = async (...args) => {
+            let r = await origFetch(...args)
+            onHead()
+            return r
+        }
+        let res0 = null
+        try {
+            S.plan.push((req, res) => {
+                res0 = res
+                res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': 100 })
+                res.write('{"result"')
+            })
+            let c = makeClient({ minGapMs: 0, retryTimes: 0, timeRequest: 30 })
+            let done = c.getResult(url(), {}).then(() => 'resolved', (e) => e)
+
+            //防懸置上限用真實計時器
+            await Promise.race([headSeen, new Promise((resolve, reject) => {
+                setTimeout(() => reject(new Error('response headers not observed')), 10000).unref()
+            })])
+            await new Promise((resolve) => setImmediate(resolve))
+            assert.deepStrictEqual(fc.pendingDelays(), [30], '讀取本體期間逾時之計時器應仍在')
+            fc.fireTimeouts()
+            let e = await done
+            assert.ok(e.kind === 'timeout' && e.httpStatus === null && e.attempts === 1, `分類不符 ${e.message}`)
+            assert.ok(fc.pendingTimeouts() === 0, '結束後不應殘留逾時之計時器')
+        }
+        finally {
+            globalThis.fetch = origFetch
+            if (res0) {
+                res0.destroy()
+            }
+        }
+    })
+
+    it('Q16 Retry-After不讀: 429與503帶Retry-After時, 等待仍為timeRetry*3^(i-1)(同1.0.6)', async function() {
+        let evs = []
+        let c = makeClient({ minGapMs: 0, onTrace: (e) => evs.push(e) })
+        S.plan.push((req, res) => sendJson(res, 429, ERR(10028), { 'Retry-After': '120' }))
+        S.plan.push((req, res) => sendJson(res, 503, ERR(13028), { 'Retry-After': '30' }))
+        S.plan.push((req, res) => sendJson(res, 429, ERR(10028), { 'Retry-After': 'Wed, 21 Oct 2099 07:28:00 GMT' }))
+        assert.deepStrictEqual(await c.getResult(url(), {}), { v: 1 })
+        assert.deepStrictEqual(waits(evs), [[1, 1000, 'rateLimited'], [2, 3000, 'maintenance'], [3, 9000, 'rateLimited']])
+        assert.deepStrictEqual(fc.sleeps, [1000, 3000, 9000])
+    })
+
+    it('Q17 fetch內建之閒置逾時(標頭、本體)歸timeout, 連線建立逾時與其他連線層錯誤歸network(以拋出同形錯誤之替身核對; 實際代碼之核對見規則帳本R14)', async function() {
+        let origFetch = globalThis.fetch
+        let fail = (code) => Object.assign(new TypeError('fetch failed'), { cause: { code } })
+        let plan17 = [
+            () => Promise.reject(fail('UND_ERR_HEADERS_TIMEOUT')),
+            () => Promise.resolve({ status: 200, text: () => Promise.reject(fail('UND_ERR_BODY_TIMEOUT')) }),
+            () => Promise.reject(fail('UND_ERR_CONNECT_TIMEOUT')),
+            () => Promise.reject(fail('ECONNREFUSED')),
+            () => Promise.reject(new TypeError('fetch failed')),
+        ]
+        let evs = []
+        try {
+            globalThis.fetch = () => plan17.shift()()
+            let c = makeClient({ minGapMs: 0, retryTimes: 4, timeRetry: 1, onTrace: (e) => evs.push(e) })
+            await assert.rejects(() => c.getResult(url(), {}), (e) => e.attempts === 5 && e.kind === 'network' && e.cause === undefined)
+        }
+        finally {
+            globalThis.fetch = origFetch
+        }
+        assert.deepStrictEqual(kinds(evs).map((x) => x[1]), ['timeout', 'timeout', 'network', 'network', 'network'])
+        assert.ok(plan17.length === 0 && fc.pendingTimeouts() === 0, '各次嘗試皆應呼叫fetch且不殘留計時器')
+    })
+
+    it('Q18 查詢字串之單引號: fetch固定編為%27(1.0.6為原字元, 兩者解碼後相同)', async function() {
+        await makeClient({ minGapMs: 0 }).getResult(url(), { currency: 'a\'b' })
+        assert.strictEqual(srv.requests[0].url, '/api/v2/public/x?currency=a%27b')
+        assert.strictEqual(new URL(srv.requests[0].url, srv.host).searchParams.get('currency'), 'a\'b')
     })
 })

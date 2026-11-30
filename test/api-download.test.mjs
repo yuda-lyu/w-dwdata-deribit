@@ -613,11 +613,11 @@ describe('api-download', function() {
         await assert.rejects(() => wdd.saveVolIndex('ETH', fp, 'x', b), /invalid tStart/)
     })
 
-    it('D9 WDwdataDeribit之選項: 主機與代理決定下載來源與網路出口, 給了而無效即拋(不改用預設), 訊息不帶輸入值; 主機之尾端斜線與路徑', async function() {
+    it('D9 WDwdataDeribit之選項: 主機決定下載來源, 給了而無效即拋(不改用預設), 已移除之opt.proxy給了即拋; 訊息不帶輸入值; 主機之尾端斜線與路徑', async function() {
         let secret = 'sec-ret-val'
         let bad = (o, msg) => assert.throws(() => WDwdataDeribit(o), (e) => e.message === msg && !e.message.includes(secret))
         let hostMsg = (k) => `invalid opt.${k}: must be an http(s) url without credentials, query or hash`
-        let proxyMsg = 'invalid opt.proxy: must be an object { protocol, host, port, auth }'
+        let proxyMsg = 'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY'
         bad({ hostHistory: secret }, hostMsg('hostHistory'))
         bad({ hostHistory: 'history.deribit.com' }, hostMsg('hostHistory'))
         bad({ hostHistory: 'ftp://history.deribit.com' }, hostMsg('hostHistory'))
@@ -627,23 +627,14 @@ describe('api-download', function() {
         bad({ hostHistory: 5 }, hostMsg('hostHistory'))
         bad({ hostLive: '' }, hostMsg('hostLive'))
         bad({ proxy: secret }, proxyMsg)
-        bad({ proxy: {} }, proxyMsg)
-        bad({ proxy: { host: '127.0.0.1' } }, proxyMsg)
-        bad({ proxy: { host: '127.0.0.1', port: 0 } }, proxyMsg)
-        bad({ proxy: { host: '127.0.0.1', port: 70000 } }, proxyMsg)
-        bad({ proxy: { host: 'a b', port: 8080 } }, proxyMsg)
-        bad({ proxy: { host: '127.0.0.1', port: 8080, protocol: 'socks5' } }, proxyMsg)
-        bad({ proxy: { host: '127.0.0.1', port: 8080, auth: { username: 'u' } } }, proxyMsg)
-        bad({ proxy: { host: '127.0.0.1', port: 8080, auth: 'u:p' } }, proxyMsg)
+        bad({ proxy: { protocol: 'https', host: 'proxy.example', port: 8080, auth: { username: 'u', password: secret } } }, proxyMsg)
+        bad({ proxy: false }, proxyMsg)
 
-        //有效者: undefined、null為未給; 代理之埠可為數字字串
-        assert.ok(WDwdataDeribit({ hostHistory: undefined, hostLive: null, proxy: null }) && WDwdataDeribit(null) && WDwdataDeribit(), 'undefined與null應視為未給')
-        assert.ok(WDwdataDeribit({ proxy: { protocol: 'https:', host: 'proxy.example', port: '8080', auth: { username: 'u', password: '' } } }), '有效之代理不符')
+        //主機之選項先於代理之拒絕(各自之訊息)
+        bad({ hostHistory: secret, proxy: {} }, hostMsg('hostHistory'))
 
-        //代理之物件不被改寫
-        let px = { host: '127.0.0.1', port: '8080', protocol: 'http:' }
-        WDwdataDeribit({ proxy: px })
-        assert.deepStrictEqual(px, { host: '127.0.0.1', port: '8080', protocol: 'http:' })
+        //undefined、null為未給
+        assert.ok(WDwdataDeribit({ hostHistory: undefined, hostLive: null, proxy: null }) && WDwdataDeribit({ proxy: undefined }) && WDwdataDeribit(null) && WDwdataDeribit(), 'undefined與null應視為未給')
 
         //主機之尾端斜線與路徑前綴: 請求之路徑為 <路徑前綴>/api/v2/public/...
         let wdd = WDwdataDeribit({ minGapMs: 0, hostHistory: `${host}/`, hostLive: `${host}///` })
