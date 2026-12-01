@@ -2,9 +2,9 @@ import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 
 
-//本檔為輸入參數之檢測輔助(內部使用): opt之逐鍵讀取一律經wsemi之getOptReader(給了而無效改用預設，opt.debug為true時警告)，
-//必須參數(位置參數)與決定資料口徑、下載來源之選項給了而無效即拋(fail-closed)，訊息為'invalid <名稱>: must be <種類>'，不帶輸入值；
-//已移除之opt.proxy(網路出口)給了即拋固定訊息
+//本檔為輸入參數之檢測輔助(內部使用): opt之逐鍵讀取一律經wsemi之getOptReader(只讀一般物件之自有屬性、每鍵只取一次)，
+//執行參數以rd、rd.int讀(給了而無效或讀取拋錯改用預設，opt.debug為true時警告)；決定資料口徑、下載來源之選項以rd.strict讀(給了而無效或讀取拋錯即拋，opt非一般物件即拋'invalid opt: must be a readable object')；
+//必須參數(位置參數)給了而無效即拋(fail-closed)，訊息為'invalid <名稱>: must be <種類>'，不帶輸入值；已移除之opt.proxy(網路出口)給了或讀取拋錯即拋固定訊息
 
 
 //toNum, 已通過iseint或isenum檢測之值轉為數值(數字字串去頭尾空白後轉換，其後一律使用轉換值；-0以0計)
@@ -55,33 +55,6 @@ let needRange = (nameStart, vStart, nameEnd, vEnd) => {
 }
 
 
-//readInt, opt之整數類選項: 未給或給了而無效取預設(opt.debug為true時警告), 有效者轉為數值
-let readInt = (rd, key, def, spec, desc, defDesc) => {
-    let v = rd(key, def, (x) => iseint(x, spec), desc, defDesc)
-    return toNum(v)
-}
-
-
-//readStrict, opt之決定口徑類選項: 未給(undefined、null)取預設, 給了而無效即拋(不改用預設)
-let readStrict = (rd, key, def, check, desc) => {
-    let v = rd.read(key)
-    if (v === undefined || v === null) {
-        return def
-    }
-    let ok = false
-    try {
-        ok = check(v) === true
-    }
-    catch (err) {
-        //check拋錯視為無效
-    }
-    if (!ok) {
-        fail(`opt.${key}`, desc)
-    }
-    return v
-}
-
-
 //parseHost, 主機網址(http或https, 不帶帳密、查詢與片段); 有效者回去除尾端斜線之網址, 否則回null
 let parseHost = (v) => {
     if (!isStr(v)) {
@@ -101,24 +74,17 @@ let parseHost = (v) => {
 }
 
 
-//readHost, opt之主機網址: 決定下載來源, 給了而無效即拋
+//readHost, opt之主機網址: 決定下載來源, 以rd.strict讀(未給取預設; 給了而無效、讀取拋錯即拋; opt非一般物件即拋), 回去除尾端斜線之網址
+//通過檢測之值為原始字串(parseHost只收字串), 再解析一次所得同於檢測時
 let readHost = (rd, key, def) => {
-    let v = rd.read(key)
-    if (v === undefined || v === null) {
-        return def
-    }
-    let h = parseHost(v)
-    if (h === null) {
-        fail(`opt.${key}`, 'an http(s) url without credentials, query or hash')
-    }
-    return h
+    let v = rd.strict(key, null, (x) => parseHost(x) !== null, 'an http(s) url without credentials, query or hash')
+    return v === null ? def : parseHost(v)
 }
 
 
-//rejectProxy, opt.proxy已移除(內建之fetch無逐次指定之代理): 給了(非undefined、null)即拋固定訊息(不帶輸入值), 不靜默改為直連
+//rejectProxy, opt.proxy已移除(內建之fetch無逐次指定之代理): 給了(非undefined、null)或讀取拋錯即拋固定訊息(不帶輸入值), 不靜默改為直連
 let rejectProxy = (rd) => {
-    let v = rd.read('proxy')
-    if (v !== undefined && v !== null) {
+    if (rd.status('proxy') !== 'absent') {
         throw new Error('invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY')
     }
 }
@@ -128,4 +94,4 @@ let rejectProxy = (rd) => {
 let isPosNum = (v) => isenum(v, { gt: 0 })
 
 
-export { toNum, fail, isStr, needStr, needTs, needRange, readInt, readStrict, parseHost, readHost, rejectProxy, isPosNum }
+export { toNum, fail, isStr, needStr, needTs, needRange, parseHost, readHost, rejectProxy, isPosNum }

@@ -142,10 +142,11 @@
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立Deribit公開行情之下載器(不需金鑰，只送公開之查詢參數)：選擇權逐筆成交之每日檔、彙整為格與每日基本量、隱含波動指數。
 同一下載器之並行呼叫共用同一個節流(相鄰兩次請求之起始至少相隔opt.minGapMs)，故可同時對不同日期範圍呼叫saveTrades。</p>
-<p>選項檢測：決定下載來源者(hostHistory、hostLive)給了而無效即拋(訊息為'invalid opt.&lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值)，不改用預設；
-opt.proxy已移除：給了(非undefined、null)即拋'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY'(先於任何連網)。
+<p>選項檢測：opt須為一般物件(原型為Object.prototype或null)，只讀其自有屬性；opt為undefined、null視為未給，非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)即拋'invalid opt: must be a readable object'(因含決定下載來源之選項)。
+決定下載來源者(hostHistory、hostLive)給了而無效或讀取拋錯即拋(訊息為'invalid opt.&lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值)，不改用預設；
+opt.proxy已移除：給了(非undefined、null)或讀取拋錯即拋'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY'(先於任何連網)。
 以Node內建之fetch送出請求；經代理時須設環境變數NODE_USE_ENV_PROXY=1(或啟動參數--use-env-proxy，Node 24)並設HTTPS_PROXY，否則直連。
-其餘為執行參數(minGapMs、retryTimes、timeRetry、timeRetryMax、timeRequest)，undefined與null視為未給(用預設)，給了而無效改用預設，不拋錯，opt.debug為true時另輸出警告(不含輸入值)，整數類接受數字字串並轉為數值。</p></li></ul></dd>
+其餘為執行參數(minGapMs、retryTimes、timeRetry、timeRetryMax、timeRequest)，undefined與null視為未給(用預設)，給了而無效或讀取拋錯改用預設，不拋錯，opt.debug為true時另輸出警告(不含輸入值)，整數類接受數字字串並轉為數值。</p></li></ul></dd>
     
 
     
@@ -924,7 +925,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>設定參數，口徑選項給了而無效即拋</p>
+            <td class="description last"><p>設定參數，口徑選項給了而無效或讀取拋錯即拋，opt非一般物件即拋(見cellKeyOf)</p>
                 <h6>Properties</h6>
                 
 
@@ -1139,7 +1140,7 @@ test()
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>一筆成交所屬之格之鍵 <code>${C|P}${B|S}|${價性級}|${日數級}</code>(C買權、P賣權；B主動買、S主動賣)。
 無從歸格者回null：合約名不合、指數價或口數非正、已過到期、主動方不明；'std'另須有正之隱含波動率。
-口徑選項(moneyness、minDte)決定格之歸屬，給了而無效即拋(訊息為'invalid opt.&lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值)。</p></li></ul></dd>
+口徑選項(moneyness、minDte)決定格之歸屬，給了而無效或讀取拋錯即拋(訊息為'invalid opt.&lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值)；opt非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)即拋'invalid opt: must be a readable object'。</p></li></ul></dd>
     
 
     
@@ -1473,7 +1474,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="request.mjs.html">request.mjs</a>, <a href="request.mjs.html#line26">line 26</a>
+        <a href="request.mjs.html">request.mjs</a>, <a href="request.mjs.html#line25">line 25</a>
     </li></ul></dd>
     
 
@@ -2019,7 +2020,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
                 </td>
             
 
-            <td class="description last"><p>單頁筆數(正整數，上限10000即交易所之上限)，給了而無效改用預設</p></td>
+            <td class="description last"><p>單頁筆數(正整數，上限10000即交易所之上限)，給了而無效或讀取拋錯改用預設(opt非一般物件時各鍵視為未給)</p></td>
         </tr>
 
     
@@ -2386,7 +2387,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
                 </td>
             
 
-            <td class="description last"><p>設定參數</p>
+            <td class="description last"><p>設定參數，須為一般物件(否則reject 'invalid opt: must be a readable object')</p>
                 <h6>Properties</h6>
                 
 
@@ -2452,7 +2453,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
                 </td>
             
 
-            <td class="description last"><p>解析度：秒數(正整數，如1、60、3600、43200)或'1D'，給了而無效即拋(決定取樣間隔，不改用預設)</p></td>
+            <td class="description last"><p>解析度：秒數(正整數，如1、60、3600、43200)或'1D'，給了而無效或讀取拋錯即拋(決定取樣間隔，不改用預設)</p></td>
         </tr>
 
     
@@ -2524,14 +2525,14 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立請求端(內部使用)：以Node內建之fetch送GET(帶Accept: application/json，不跟隨轉址；是否經代理依Node之設定，須設環境變數NODE_USE_ENV_PROXY=1或啟動參數--use-env-proxy才讀HTTPS_PROXY等)。
 相鄰兩次請求之起始至少相隔minGapMs(同一請求端之並行呼叫共用此節流)；失敗時重試retryTimes次，第i次前等待timeRetry*3^(i-1)毫秒(不超過timeRetryMax；回應之Retry-After不讀)。
-選項為執行參數：undefined與null視為未給(用預設)，給了而無效(非整數、Infinity、'0x10'、負數、超出範圍等)改用預設，不拋錯；整數類接受數字字串並轉為數值。opt.debug為true時另輸出警告(不含輸入值)。
+選項為執行參數(經wsemi之getOptReader之rd.int讀取)：undefined與null視為未給(用預設)，給了而無效(非整數、Infinity、'0x10'、負數、超出範圍等)或讀取拋錯改用預設，不拋錯；整數類接受數字字串並轉為數值；opt須為一般物件，否則各鍵視為未給(不拋錯)。opt.debug為true時另輸出警告(不含輸入值)。
 觀察回調opt.onTrace(同步、凍結之事件、拋錯忽略)之事件：{ type: 'throttle', wait }(節流而等待)、{ type: 'attempt', attempt, kind, httpStatus }(每次請求後)、{ type: 'retry', attempt, wait, kind }(重試前之等待)。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="request.mjs.html">request.mjs</a>, <a href="request.mjs.html#line63">line 63</a>
+        <a href="request.mjs.html">request.mjs</a>, <a href="request.mjs.html#line62">line 62</a>
     </li></ul></dd>
     
 
@@ -3505,7 +3506,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
 請求失敗之日不寫檔(下次執行再抓，不標註為無數據；依時間查成交時「空」是有效之回答，0筆之日照樣寫出只有欄名之檔)。
 停止本次執行之後續請求：交易所維護(503)或流量限制用盡重試；連續opt.netFailTimes日皆為連線層失敗(連線錯誤、逾時)；未送之日列入failed(kind為'notRequested')。
 某日之同一毫秒筆數不小於opt.count而無從分頁者(kind為'pagingLimit')列入failed，不停止本次執行。
-必須參數無效時reject(先於任何連網與寫檔)，訊息為'invalid &lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值。</p></li></ul></dd>
+必須參數無效時reject(先於任何連網與寫檔)，訊息為'invalid &lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值；opt非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)時reject 'invalid opt: must be a readable object'(因含決定下載範圍之opt.dayEnd)。</p></li></ul></dd>
     
 
     
@@ -3897,7 +3898,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
                 </td>
             
 
-            <td class="description last"><p>迄日(含；UTC，'YYYY-MM-DD')，未給為最近一個已完整之日，給了而無效即拋(決定下載範圍，不改用預設)</p></td>
+            <td class="description last"><p>迄日(含；UTC，'YYYY-MM-DD')，未給為最近一個已完整之日，給了而無效或讀取拋錯即拋(決定下載範圍，不改用預設)</p></td>
         </tr>
 
     
@@ -4650,7 +4651,7 @@ shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDwdataDeribit.mjs.html">WDwdataDeribit.mjs</a>, <a href="WDwdataDeribit.mjs.html#line62">line 62</a>
+        <a href="WDwdataDeribit.mjs.html">WDwdataDeribit.mjs</a>, <a href="WDwdataDeribit.mjs.html#line63">line 63</a>
     </li></ul></dd>
     
 
@@ -4935,7 +4936,7 @@ shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Nov 30 2026 15:31:46 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 01 2026 11:11:55 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

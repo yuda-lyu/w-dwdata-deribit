@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
-import { needStr, needRange, readStrict, toNum } from './opts.mjs'
+import { needStr, needRange, toNum } from './opts.mjs'
 
 
 const API_VOL = '/api/v2/public/get_volatility_index_data'
@@ -12,9 +12,9 @@ const API_VOL = '/api/v2/public/get_volatility_index_data'
 let isResolution = (v) => v === '1D' || iseint(v, { use: 'safe', min: 1 })
 
 
-//readResolution, opt.resolution: 決定資料之取樣間隔, 給了而無效即拋
+//readResolution, opt.resolution: 決定資料之取樣間隔, 以rd.strict讀(給了而無效或讀取拋錯即拋, opt非一般物件即拋)
 let readResolution = (rd) => {
-    let v = readStrict(rd, 'resolution', 3600, isResolution, 'a positive integer in seconds or 1D')
+    let v = rd.strict('resolution', 3600, isResolution, 'a positive integer in seconds or 1D')
     return v === '1D' ? v : String(toNum(v))
 }
 
@@ -31,8 +31,8 @@ let readResolution = (rd) => {
  * @param {String} currency - 幣別，例如'ETH'
  * @param {Integer} tStart - 起(含)毫秒時間戳
  * @param {Integer} tEnd - 迄(不含)毫秒時間戳，須大於起
- * @param {Object} [opt={}] - 設定參數
- * @param {Integer|String} [opt.resolution=3600] - 解析度：秒數(正整數，如1、60、3600、43200)或'1D'，給了而無效即拋(決定取樣間隔，不改用預設)
+ * @param {Object} [opt={}] - 設定參數，須為一般物件(否則reject 'invalid opt: must be a readable object')
+ * @param {Integer|String} [opt.resolution=3600] - 解析度：秒數(正整數，如1、60、3600、43200)或'1D'，給了而無效或讀取拋錯即拋(決定取樣間隔，不改用預設)
  * @returns {Promise} resolve回傳 [[時刻毫秒, 開, 高, 低, 收], …](時刻遞增、不重複)
  */
 let downloadVolIndex = async (client, host, currency, tStart, tEnd, opt = {}) => {

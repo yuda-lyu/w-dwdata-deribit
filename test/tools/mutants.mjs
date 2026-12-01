@@ -88,6 +88,8 @@ let M = [
     { id: 'T26', file: 'src/trades.mjs', find: `dayEnd === null ? lastDone : Math.min(`, replace: `dayEnd === null ? lastDone : Math.max(`, note: '迄日可超過已完整之日' },
     { id: 'T27', file: 'src/trades.mjs', find: `direction === 'buy' || t.direction === 'sell' ? t.direction : null`, replace: `t.direction`, note: '主動方不明者不歸null' },
     { id: 'T28', file: 'src/trades.mjs', find: `fs.renameSync(tmp, fp)`, replace: `fs.copyFileSync(tmp, fp)`, note: '改名改為複製(暫存檔殘留)' },
+    { id: 'T29', file: 'src/trades.mjs', find: `let dayEnd = rd.strict(`, replace: `let dayEnd = rd.status('dayEnd') === 'unreadable' ? null : rd.strict(`, note: 'dayEnd讀取拋錯改用預設(V4鍵層)' },
+    { id: 'T30', file: 'src/trades.mjs', find: `let rd = getOptReader('w-dwdata-deribit saveTrades', opt)\n`, replace: `let rd = getOptReader('w-dwdata-deribit saveTrades', opt)\n    if (rd.opt !== 'object') {\n        rd = getOptReader('w-dwdata-deribit saveTrades', {})\n    }\n`, note: 'saveTrades之opt非一般物件時改用預設(V4)' },
 
     //aggregate.mjs
     { id: 'A01', file: 'src/aggregate.mjs', find: `x >= edges[k]`, replace: `x > edges[k]`, note: '恰在界上歸較低之級' },
@@ -102,7 +104,11 @@ let M = [
     { id: 'A10', file: 'src/aggregate.mjs', find: `!KEY_REG.test(key) || `, replace: ``, note: '格之鍵不檢測' },
     { id: 'A11', file: 'src/aggregate.mjs', find: `(v) => v === 'pct' || v === 'std'`, replace: `(v) => true`, note: 'moneyness不檢測' },
     { id: 'A12', file: 'src/aggregate.mjs', find: `(v) => typeof v === 'boolean'`, replace: `(v) => true`, note: 'priceInCoin不檢測' },
-    { id: 'A13', file: 'src/aggregate.mjs', find: `readStrict(rd, 'minDte', 1 / 24,`, replace: `readStrict(rd, 'minDte', 1 / 1440,`, note: '預設距到期日數下限' },
+    { id: 'A13', file: 'src/aggregate.mjs', find: `rd.strict('minDte', 1 / 24,`, replace: `rd.strict('minDte', 1 / 1440,`, note: '預設距到期日數下限' },
+    { id: 'A16', file: 'src/aggregate.mjs', find: `let moneyness = rd.strict(`, replace: `let moneyness = rd.status('moneyness') === 'unreadable' ? 'pct' : rd.strict(`, note: 'moneyness讀取拋錯改用預設(V4鍵層)' },
+    { id: 'A17', file: 'src/aggregate.mjs', find: `let priceInCoin = rd.strict(`, replace: `let priceInCoin = rd.status('priceInCoin') === 'unreadable' ? true : rd.strict(`, note: 'priceInCoin讀取拋錯改用預設(V4鍵層)' },
+    { id: 'A18', file: 'src/aggregate.mjs', find: `let minDte = rd.strict(`, replace: `let minDte = rd.status('minDte') === 'unreadable' ? 1 / 24 : rd.strict(`, note: 'minDte讀取拋錯改用預設(V4鍵層)' },
+    { id: 'A19', file: 'src/aggregate.mjs', find: `let rd = getOptReader('w-dwdata-deribit aggregateTrades', opt)\n`, replace: `let rd = getOptReader('w-dwdata-deribit aggregateTrades', opt)\n    if (rd.opt !== 'object') {\n        rd = getOptReader('w-dwdata-deribit aggregateTrades', {})\n    }\n`, note: 'opt非一般物件時改用預設(V4)' },
     { id: 'A14', file: 'src/aggregate.mjs', find: `(d === 1 || d === 2))) - iv(`, replace: `(d === 1 || d === 2))) + iv(`, note: '期限結構之號' },
     { id: 'A15', file: 'src/aggregate.mjs', find: `t === 'P' && m <= 2)[0]`, replace: `t === 'P' && m <= 1)[0]`, note: '價外賣權之級界' },
 
@@ -119,6 +125,8 @@ let M = [
     { id: 'V06', file: 'src/volIndex.mjs', find: `'resolution', 3600,`, replace: `'resolution', 60,`, note: '預設解析度' },
     { id: 'V07', file: 'src/volIndex.mjs', find: `v === '1D' || iseint`, replace: `iseint`, note: '1D解析度不被接受' },
     { id: 'V08', file: 'src/volIndex.mjs', find: `end = res.continuation`, replace: `end = res.continuation - 1`, note: '續頁之迄少1毫秒' },
+    { id: 'V13', file: 'src/volIndex.mjs', find: `let v = rd.strict(`, replace: `let v = rd.status('resolution') === 'unreadable' ? 3600 : rd.strict(`, note: 'resolution讀取拋錯改用預設(V4鍵層)' },
+    { id: 'V14', file: 'src/volIndex.mjs', find: `let rd = getOptReader('w-dwdata-deribit downloadVolIndex', opt)\n`, replace: `let rd = getOptReader('w-dwdata-deribit downloadVolIndex', opt)\n    if (rd.opt !== 'object') {\n        rd = getOptReader('w-dwdata-deribit downloadVolIndex', {})\n    }\n`, note: 'downloadVolIndex之opt非一般物件時改用預設(V4)' },
 
     //WDwdataDeribit.mjs
     { id: 'W01', file: 'src/WDwdataDeribit.mjs', find: `complete: r.missingDays.length === 0`, replace: `complete: true`, note: '缺日不標不完整' },
@@ -129,12 +137,16 @@ let M = [
     { id: 'W06', file: 'src/WDwdataDeribit.mjs', find: `saveVolIndex(client, hostLive,`, replace: `saveVolIndex(client, hostHistory,`, note: '波動指數之存檔走歷史主機' },
 
     { id: 'W07', file: 'src/WDwdataDeribit.mjs', find: `    rejectProxy(rd)\n`, replace: ``, note: '拿掉opt.proxy之拒' },
+    { id: 'W08', file: 'src/WDwdataDeribit.mjs', find: `let rd = getOptReader('w-dwdata-deribit', opt)\n`, replace: `let rd = getOptReader('w-dwdata-deribit', opt)\n    if (rd.opt !== 'object') {\n        rd = getOptReader('w-dwdata-deribit', {})\n    }\n`, note: '下載器之opt非一般物件時改用預設主機(V4)' },
 
     //opts.mjs
-    { id: 'O01', file: 'src/opts.mjs', find: `if (v !== undefined && v !== null) {`, replace: `if (v) {`, note: '假值之opt.proxy不拒' },
-    { id: 'O09', file: 'src/opts.mjs', find: `if (v !== undefined && v !== null) {`, replace: `if (typeof v === 'object' && v !== null) {`, note: '只拒物件之opt.proxy' },
-    { id: 'O10', file: 'src/opts.mjs', find: `if (v !== undefined && v !== null) {`, replace: `if (v !== undefined) {`, note: 'opt.proxy為null亦拒' },
-    { id: 'O11', file: 'src/opts.mjs', find: `use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY')`, replace: `use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY: ' + String(v))`, note: '拒絕之訊息帶輸入值' },
+    { id: 'O01', file: 'src/opts.mjs', find: `if (rd.status('proxy') !== 'absent') {`, replace: `if (rd.read('proxy')) {`, note: '假值與讀取拋錯之opt.proxy不拒' },
+    { id: 'O09', file: 'src/opts.mjs', find: `if (rd.status('proxy') !== 'absent') {`, replace: `if (typeof rd.read('proxy') === 'object' && rd.read('proxy') !== null) {`, note: '只拒物件之opt.proxy' },
+    { id: 'O10', file: 'src/opts.mjs', find: `if (rd.status('proxy') !== 'absent') {`, replace: `if (rd.read('proxy') !== undefined) {`, note: 'opt.proxy為null亦拒(讀取拋錯不拒)' },
+    { id: 'O12', file: 'src/opts.mjs', find: `if (rd.status('proxy') !== 'absent') {`, replace: `if (rd.status('proxy') === 'given') {`, note: '讀取拋錯之opt.proxy不拒(V4鍵層)' },
+    { id: 'O11', file: 'src/opts.mjs', find: `use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY')`, replace: `use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY: ' + String(rd.read('proxy')))`, note: '拒絕之訊息帶輸入值' },
+    { id: 'O13', file: 'src/opts.mjs', find: `let v = rd.strict(key, null,`, replace: `let v = rd.status(key) === 'unreadable' ? null : rd.strict(key, null,`, note: '主機讀取拋錯改用預設(V4鍵層)' },
+    { id: 'O14', file: 'src/opts.mjs', find: `return v === null ? def : parseHost(v)`, replace: `return v === null ? def : v`, note: '主機不去除尾端斜線(通過檢測後不再解析)' },
     { id: 'O02', file: 'src/opts.mjs', find: `u.username !== '' || u.password !== '' || `, replace: ``, note: '主機網址可帶帳密' },
     { id: 'O03', file: 'src/opts.mjs', find: ` || u.search !== '' || u.hash !== ''`, replace: ``, note: '主機網址可帶查詢與片段' },
     { id: 'O04', file: 'src/opts.mjs', find: `(u.protocol !== 'http:' && u.protocol !== 'https:') || `, replace: ``, note: '主機網址不限http(s)' },

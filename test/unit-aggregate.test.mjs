@@ -2,6 +2,7 @@
 import assert from 'assert'
 import { parseInstrument, normalizeTrade, csvOfTrades, tradesOfCsv, fpOfDay, isDayStr, tsOfDay } from '../src/trades.mjs'
 import { M_EDGES_PCT, M_EDGES_STD, D_EDGES, binOf, cellKeyOf, aggregateTrades, cellSum, summarizeCells } from '../src/aggregate.mjs'
+import { toNum, needTs } from '../src/opts.mjs'
 
 
 describe('unit-aggregate', function() {
@@ -89,7 +90,7 @@ describe('unit-aggregate', function() {
         assert.ok(cellKeyOf(nearExp, { moneyness: 'std', minDte: String(1 / 1440) }) === 'CB|7|0', '下限之數字字串應轉為數值')
     })
 
-    it('A4 口徑選項: 給了而無效即拋(不改用預設), 訊息不帶輸入值; undefined與null為未給', function() {
+    it('A4 口徑選項: 給了而無效、讀取拋錯即拋(不改用預設), opt非一般物件即拋, 訊息不帶輸入值; undefined與null為未給', function() {
         let t = mk('ETH-9JUN23-1800-P', 'sell', 5, 0.01, 60)
         let secret = 'sec-ret-value'
 
@@ -110,10 +111,45 @@ describe('unit-aggregate', function() {
         assert.throws(() => aggregateTrades(null), (e) => e.message === 'invalid trades: must be an array')
         assert.throws(() => aggregateTrades({ length: 1 }), /invalid trades/)
 
-        //opt為已撤銷之Proxy: 讀取拋錯視為未給, 不拋
+        //口徑選項之讀取一律經rd.strict(dspec 輸入參數之檢測機制 §4 V4, 使用者2026-11-30裁示丙): 以iv 30之成交區分'std'與'pct'(前提: 兩者之格不同)
+        let t30 = { ...t, iv: 30 }
+        assert.ok(cellKeyOf(t30, { moneyness: 'std' }) === 'PS|0|3' && cellKeyOf(t30) === 'PS|1|3', '前提不成立: iv 30之成交於std與pct之格應不同')
+
+        //V4: opt非一般物件(已撤銷之Proxy、陣列、類別實例、Map、自訂原型之物件、函數、原始值)即拋, 不改用預設(口徑選項為K3例外之鍵)
         let pr = Proxy.revocable({}, {})
         pr.revoke()
-        assert.ok(aggregateTrades([t], pr.proxy).n === 1, '不可讀之opt應視為未給')
+        class Cfg {
+            constructor() {
+                this.moneyness = 'std'
+            }
+        }
+        let fnOpt = () => 0
+        fnOpt.moneyness = 'std'
+        let nonPlain = [pr.proxy, [], new Cfg(), new Map([['moneyness', 'std']]), Object.create({ moneyness: 'std' }), fnOpt, 'std', 5]
+        for (let i = 0; i < nonPlain.length; i++) {
+            assert.throws(() => aggregateTrades([t30], nonPlain[i]), (e) => e.message === 'invalid opt: must be a readable object', `第${i}種非一般物件之opt應拒(aggregateTrades)`)
+            assert.throws(() => cellKeyOf(t30, nonPlain[i]), (e) => e.message === 'invalid opt: must be a readable object', `第${i}種非一般物件之opt應拒(cellKeyOf)`)
+        }
+
+        //一般物件: 無原型之物件與不可列舉之自有屬性照讀
+        let np = Object.create(null)
+        np.moneyness = 'std'
+        assert.ok(cellKeyOf(t30, np) === 'PS|0|3', '無原型之物件應照讀')
+        assert.ok(cellKeyOf(t30, Object.defineProperty({}, 'moneyness', { value: 'std', enumerable: false })) === 'PS|0|3', '不可列舉之自有屬性應照讀')
+
+        //V4鍵層: 讀取拋錯(存取器拋錯)即拋該鍵之訊息, 不改用預設, 訊息不帶拋出之內容
+        let boom = (k) => Object.defineProperty({}, k, {
+            enumerable: true,
+            get() {
+                throw new Error(secret)
+            },
+        })
+        assert.throws(() => cellKeyOf(t30, boom('moneyness')), (e) => e.message === 'invalid opt.moneyness: must be one of pct, std')
+        assert.throws(() => aggregateTrades([t30], boom('priceInCoin')), (e) => e.message === 'invalid opt.priceInCoin: must be a boolean')
+        assert.throws(() => cellKeyOf(t30, boom('minDte')), (e) => e.message === 'invalid opt.minDte: must be a positive number')
+
+        //通過檢測之數值之轉換(帳本R8, src/opts.mjs之toNum): 數字字串去頭尾空白後轉數值, -0以0計(含必須參數之時間戳)
+        assert.ok(toNum(' 7 ') === 7 && Object.is(toNum('-0'), 0) && Object.is(toNum(-0), 0) && Object.is(needTs('tStart', ' -0 '), 0), '-0應以0計')
     })
 
     it('A5 aggregateTrades: 各格之口數、權利金、隱含波動率之加權與筆數', function() {

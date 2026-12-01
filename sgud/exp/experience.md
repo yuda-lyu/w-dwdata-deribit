@@ -25,3 +25,11 @@
 - **改 HTTP 用戶端之對拍作法**:`git` 追蹤檔動工前複製到暫存之基準複本,舊用戶端之套件及其相依一併複製到該複本自有之 `node_modules`(之後移除依賴仍可比);同一假伺服器依序跑兩版,比請求紀錄、回傳或錯誤之各欄、`onTrace` 事件、假時鐘之 `sleeps`、整個輸出樹之雜湊;每版跑完銷毀伺服器端連線;先以「同版兩跑全同、植入多寫一檔／少寫一檔／改一個數字／改查詢字串皆判為不同」驗工具.另逐一掃 HTTP 狀態 200~599,才發現 407(`fetch` 當作網路錯誤)與 421(自動重送).
 - **發布檔與原始碼之行為可能不同**:1.0.6 之 `dist/`(由 rollup 以瀏覽器解析打包)用的是 `axios` 之瀏覽器版,在 Node 上走 axios 之 `fetch` 轉接器:`opt.proxy` 與代理之環境變數靜默不生效,而全部測試(匯入 `src/`)照樣綠.實測:套件庫下載之 1.0.6 發布檔、套件內之 `dist/`、以現行建置設定自 1.0.6 原始碼重建者三者雜湊相同;載入後對假代理 0 請求.改相依套件時,除原始碼外須載入自建之發布檔核對行為(假代理、請求標頭).同一行程比對兩個走 `fetch` 之版本時不可強制關閉伺服器端連線(共用連線池,下一版重用已關閉之連線而假紅).
 - **`npm uninstall` 之副作用**:會把 lockfile 之 `version` 同步成 `package.json` 之值、CRLF 改 LF,`package.json` 補結尾換行;需要最小差異時事後還原.
+
+## 2026-12-01 改用 wsemi 1.9.91 之 `rd.strict`、`rd.int`(第 789 項)
+
+- **換之前先對拍,不憑讀碼判「直接換」**:`readInt` 與 `rd.int` 以 8 組 spec × 約 2 萬個輸入(含 `-0`、`' 7 '`、`'1e3'`、`'0x10'`、非字串)比回傳值(`Object.is`)與 debug 之警告字串,16 萬案全同;另以三種變異(不轉數值、預設描述不同、`-0` 不歸 0)驗對拍工具皆判為不同.`readStrict` 與 `rd.strict` 以 5 鍵 × 21 值 × 14 種 opt 形態對拍,差異恰為兩形:鍵之讀取拋錯(改拒 `invalid opt.<鍵>`)、opt 非一般物件(改拒 `invalid opt: must be a readable object`);一般物件、無原型、不可列舉之自有屬性、`undefined`/`null` 皆同.
+- **同類掃描:盤查表只列 `readStrict`、`readInt`,`readHost`(主機,帳本 R8 同列為「給了而無效即拋」)與 `rejectProxy` 亦為嚴格讀取之同類**;只換前者會使同一入口(`WDwdataDeribit`)內主機之讀取拋錯仍「視為未給」而改連預設主機,且建立下載器時不拒非一般物件之 opt,與 V4 丙不一致.`readHost` 改為 `rd.strict(key, null, (x) => parseHost(x) !== null, …)` 後再 `parseHost(v)`(通過者必為原始字串,兩次解析同值),`rejectProxy` 改為 `rd.status('proxy') !== 'absent'`.
+- **修前紅分兩種配置**:HEAD 之 src 配 wsemi 1.9.91 只紅 5 案(本輪 src 之改變),配 wsemi 1.9.90(`npm pack` 解到鏡像之 `node_modules/wsemi`)紅 6 案——多出之 Q6(類別實例之 opt 被讀其屬性)是 wsemi 升版本身之改變,不是 src 之改變;分開跑才分得出兩者.
+- **換掉自寫讀取函數後,原本經它殺死之共用轉換之變異會轉為存活**:O08(`toNum` 之 `-0` 不歸 0)原由 Q6 之 `timeRetry: '-0'` 經 `readInt → toNum` 殺死;改走 `rd.int` 後 `toNum` 只剩 `needTs`、`minDte`、`resolution`,`-0` 經公開函式不可觀察(以兩版鏡像對 5 個公開函式 × 5 種 `-0` 類輸入比請求網址與回傳,逐位相同;工具以「同版兩跑相同、`0` 改為 `1` 之對照變異判為不同」自證).依測試檔既有直接核對內部輔助函數之慣例,於 A4 補 `toNum`/`needTs` 之 `-0` 以 0 計,O08 轉為殺死.
+- **`rd.strict` 之「退回舊語意」變異寫在呼叫處**:wsemi 在 `node_modules`(鏡像不複製),無法改其 `rd.strict`;改在呼叫處植入 `rd.status(k) === 'unreadable' ? 預設 : rd.strict(…)` 與「`rd.opt !== 'object'` 時改用空物件之讀取器」,各嚴格之鍵與各入口各一項.

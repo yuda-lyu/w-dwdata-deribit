@@ -15,18 +15,19 @@
 | 請求端(節流、逾時、重試與分類) | 已完成 | R4、R6 | `api-request`(Q1~Q5、Q8、Q9、Q11、Q13~Q17) |
 | HTTP 用戶端為 Node 內建 `fetch`(移除 `axios`;查詢字串同 1.0.6;`opt.proxy` 移除而給了即拒) | 已完成(2026-11-30;未發布) | R14 | `api-request`(Q10、Q12、Q18)、`api-download`(D9);手動 `test/tools/envProxy.mjs` |
 | `opt.onTrace`(`throttle`、`attempt`、`retry`、`day`、`halt`) | 已完成 | R7 | `api-request`(Q2~Q8)、`api-download`(D3、D5、D7) |
-| 選項之檢測(`getOptReader`;必須參數、口徑、來源與出口之選項拋,其餘改用預設) | 已完成 | R8 | `unit-aggregate`(A4)、`api-request`(Q6)、`api-download`(D2、D6、D8、D9) |
+| 選項之檢測(wsemi 1.9.91 `getOptReader` 之 `rd.strict`、`rd.int`、`rd.status`;必須參數、口徑、來源與出口之選項給了而無效或讀取拋錯即拋,讀這類選項之入口遇非一般物件之 opt 即拋,其餘改用預設;自寫之 `readStrict`、`readInt` 已刪除) | 已完成(2026-12-01;未發布) | R8 | `unit-aggregate`(A4)、`api-request`(Q6、Q10)、`api-download`(D2、D6、D8、D9) |
 | 發布與建置(`toolg/`、`dist/` 為 Node 端 UMD) | 已完成(於套件副本驗過 `script.txt` 各列;`dist/`、`docs/` 於發布時產製) | R12 | — |
-| 變異驗證工具(`test/tools/mutants.mjs`;支援一項改多處之 `edits`) | 已完成;115項皆殺死(見〈最近一次驗證〉) | R11 | 手動執行(`node test/tools/mutants.mjs --out ./tmp/mut`) |
+| 變異驗證工具(`test/tools/mutants.mjs`;支援一項改多處之 `edits`) | 已完成;127項(見〈最近一次驗證〉) | R11 | 手動執行(`node test/tools/mutants.mjs --out ./tmp/mut`) |
 
 ## 已知缺口與待辦
 
 - 無已知缺口.未納入之範圍見規則帳本 R1(定時同步、當下之鏈快照、幣安、因子之計算);改用內建 `fetch` 之固定差異見 R14〈已知差異〉.
-- `fetch` 版尚未發布(`package.json` 版本 1.0.6,版號由發布流程處理).
+- `fetch` 版與改用 `rd.strict`/`rd.int` 者尚未發布(`package.json` 版本 1.0.7,版號由發布流程處理);相依 `wsemi ^1.9.91`.`dist/` 仍為舊建置(內嵌舊版 wsemi 之 `getOptReader`),於發布時重產.
 - 波動指數 `downloadVolIndex`/`saveVolIndex` 只經本機假伺服器驗過,未實連核對(實連核對只做逐筆成交之兩日);`fetch` 版未實連核對(只經本機假伺服器).
 
 ## 最近一次驗證
 
+- 2026-12-01(改用 wsemi 1.9.91 之 `rd.strict`、`rd.int`;Node 24.22.1):`npm test` 同式 35 案全綠,連跑 5 次與另一工作目錄(非平行)各 1 次皆綠;修前紅:舊 src + wsemi 1.9.91 紅 5 案、舊 src + wsemi 1.9.90 紅 6 案;變異 127 項全部殺死(首輪 O08 存活,為測試缺口,A4 補案後殺死);使用者視角驗收 89 格(7 入口 × 11 種 opt 形態、12 個讀取拋錯之鍵)全符;`rd.int` 與舊 `readInt` 對拍 160,552 案 0 差異.
 - 2026-11-30(改用內建 `fetch`;Node 24.22.1):`npm test` 35案全綠(`unit-aggregate` 6、`api-request` 18、`api-download` 11);變異 115 項全部殺死;與 1.0.6(axios)對同一本機假伺服器逐案比對 63 案全同(請求紀錄、回傳、事件、等待、落檔),HTTP 狀態 200~599 逐一比對僅 407、421 不同;`node test/tools/envProxy.mjs` 6/6.
 - 2026-11-27:`npm test` 28案全綠(`unit-aggregate` 6、`api-request` 11、`api-download` 11);eslint 0;jsdoc 無 ERROR;變異 84 項全部殺死(首輪 82 項存活 7 項,皆為測試缺口,補案後 0 存活,見經驗).
 - 實連(手動,只送公開查詢參數;ETH 選擇權,2024-02-29、2024-03-01 兩個 UTC 日):19,030 與 14,503 筆(各 2 頁,共 4 次請求,約 11 秒),gzip 後 0.34 與 0.25 MB;取台北 2024-03-01 = `[02-29T16:00Z, 03-01T16:00Z)` 彙整:入格 17,737 筆、略過 0、格 214 個(`'std'` 口徑:入格 17,711 筆、略過 26、格 219 個).

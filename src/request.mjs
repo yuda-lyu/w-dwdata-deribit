@@ -1,7 +1,6 @@
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import getTrace from 'wsemi/src/getTrace.mjs'
 import timers from './timers.mjs'
-import { readInt } from './opts.mjs'
 
 
 //IDLE_TIMEOUTS, fetch內建之閒置逾時(等回應標頭、本體之兩段資料之間，各300秒)之錯誤代碼; 與timeRequest之逾時同歸timeout
@@ -63,7 +62,7 @@ let classifyResult = (r) => {
 /**
  * 建立請求端(內部使用)：以Node內建之fetch送GET(帶Accept: application/json，不跟隨轉址；是否經代理依Node之設定，須設環境變數NODE_USE_ENV_PROXY=1或啟動參數--use-env-proxy才讀HTTPS_PROXY等)。
  * 相鄰兩次請求之起始至少相隔minGapMs(同一請求端之並行呼叫共用此節流)；失敗時重試retryTimes次，第i次前等待timeRetry*3^(i-1)毫秒(不超過timeRetryMax；回應之Retry-After不讀)。
- * 選項為執行參數：undefined與null視為未給(用預設)，給了而無效(非整數、Infinity、'0x10'、負數、超出範圍等)改用預設，不拋錯；整數類接受數字字串並轉為數值。opt.debug為true時另輸出警告(不含輸入值)。
+ * 選項為執行參數(經wsemi之getOptReader之rd.int讀取)：undefined與null視為未給(用預設)，給了而無效(非整數、Infinity、'0x10'、負數、超出範圍等)或讀取拋錯改用預設，不拋錯；整數類接受數字字串並轉為數值；opt須為一般物件，否則各鍵視為未給(不拋錯)。opt.debug為true時另輸出警告(不含輸入值)。
  * 觀察回調opt.onTrace(同步、凍結之事件、拋錯忽略)之事件：{ type: 'throttle', wait }(節流而等待)、{ type: 'attempt', attempt, kind, httpStatus }(每次請求後)、{ type: 'retry', attempt, wait, kind }(重試前之等待)。
  *
  * @function makeClient
@@ -78,11 +77,11 @@ let classifyResult = (r) => {
  */
 let makeClient = (opt = {}) => {
     let rd = getOptReader('w-dwdata-deribit request', opt)
-    let minGapMs = readInt(rd, 'minGapMs', 220, { use: 'timer' }, 'an integer between 0 and 2147483647', '220')
-    let retryTimes = readInt(rd, 'retryTimes', 3, { use: 'count' }, 'a non-negative integer', '3')
-    let timeRetry = readInt(rd, 'timeRetry', 1000, { use: 'timer' }, 'an integer between 0 and 2147483647', '1000')
-    let timeRetryMax = readInt(rd, 'timeRetryMax', 60000, { use: 'timer' }, 'an integer between 0 and 2147483647', '60000')
-    let timeRequest = readInt(rd, 'timeRequest', 60000, { use: 'timer', min: 1 }, 'an integer between 1 and 2147483647', '60000')
+    let minGapMs = rd.int('minGapMs', 220, { use: 'timer' }, 'an integer between 0 and 2147483647')
+    let retryTimes = rd.int('retryTimes', 3, { use: 'count' }, 'a non-negative integer')
+    let timeRetry = rd.int('timeRetry', 1000, { use: 'timer' }, 'an integer between 0 and 2147483647')
+    let timeRetryMax = rd.int('timeRetryMax', 60000, { use: 'timer' }, 'an integer between 0 and 2147483647')
+    let timeRequest = rd.int('timeRequest', 60000, { use: 'timer', min: 1 }, 'an integer between 1 and 2147483647')
     let trace = getTrace({ onTrace: rd.read('onTrace') })
     let stats = { requests: 0 }
     let nextSlot = 0

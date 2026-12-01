@@ -22,7 +22,8 @@ To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-
 > NODE_USE_ENV_PROXY=1  HTTPS_PROXY=http://<代理主機>:<埠>  node your-app.js
 > ```
 
-- **`opt.proxy` 已移除**：給了(非 `undefined`／`null`)即於建立下載器時拋錯 `invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY`(先於任何連網)。內建之 `fetch` 沒有逐次指定代理之方式，改用上述環境變數(整個行程一致)。
+- **`opt.proxy` 已移除**：給了(非 `undefined`／`null`)或讀取即拋錯(存取器拋錯)時，於建立下載器時拋錯 `invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY`(先於任何連網)。內建之 `fetch` 沒有逐次指定代理之方式，改用上述環境變數(整個行程一致)。
+- **`opt` 須為一般物件**(原型為 `Object.prototype` 或 `null`，只讀其自有屬性，每鍵只讀一次)：含「給了而無效即拋」之選項之函式(`WDwdataDeribit`、`saveTrades`、`aggregateTrades`、`summarizeRange`、`downloadVolIndex`、`saveVolIndex`)，`opt` 為陣列、函數、類別實例、`Map`、自訂原型之物件、原始值或不可讀之 Proxy 時拋錯(Promise 者 reject)`invalid opt: must be a readable object`，這類選項讀取即拋錯時亦拋該選項之 `invalid opt.<名稱>: …`(1.0.6 對前者讀其屬性，對後者改用預設)；只有執行參數之 `downloadTrades` 對前者各選項改用預設、不拋錯。
 - **1.0.6 之兩種匯入方式原本就不同**：套件入口(`dist/`，即 `import ... from 'w-dwdata-deribit'`)打包的是 `axios` 之瀏覽器版(實際以內建 `fetch` 送出)，故 `opt.proxy` 與代理之環境變數(未設 `NODE_USE_ENV_PROXY=1` 時)**本就不生效而靜默直連**；直接匯入原始碼(`src/`)者兩者皆生效。經套件入口使用者，現版與 1.0.6 之請求與回傳相同(於 Node.js 24.22.1 比對)，只差 `User-Agent`、`opt.proxy` 改為拋錯，以及超過內建 300 秒閒置逾時時之 `kind` 由 `network` 改為 `timeout`；下表之其他差異只適用匯入原始碼者。
 - **代理之環境變數之規則依 Node.js**(於 Node.js 24.22.1 核對)：`NODE_USE_ENV_PROXY` 之值須恰為 `1`；讀 `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`；**不讀 `ALL_PROXY`**(只設它者直連)；只設 `HTTP_PROXY` 時，https 之請求也經該代理(`axios` 為直連)；經代理時以 `CONNECT` 建立通道(http 之目標亦同)，代理須支援 `CONNECT`。
 
@@ -98,7 +99,7 @@ test()
 
 | 選項 | 預設 | 說明 |
 |---|---|---|
-| `hostHistory`、`hostLive` | 見上 | 決定下載來源：須為 http(s) 網址且不帶帳密、查詢與片段；給了而無效即拋，不改用預設 |
+| `hostHistory`、`hostLive` | 見上 | 決定下載來源：須為 http(s) 網址且不帶帳密、查詢與片段；給了而無效或讀取拋錯即拋，不改用預設 |
 | `minGapMs` | 220 | 相鄰兩次請求之起始最小間隔(毫秒) |
 | `retryTimes` | 3 | 請求失敗後之重試次數，0 為不重試 |
 | `timeRetry` | 1000 | 第 i 次重試前等待 `timeRetry × 3^(i−1)` 毫秒(預設 1、3、9 秒) |
@@ -120,7 +121,7 @@ test()
 | 同上 | `minDte` | `1/24` | `'std'` 之距到期日數下限(避免到期前一刻之值發散) |
 | `downloadVolIndex`、`saveVolIndex` | `resolution` | `3600` | 解析度：秒數(正整數，如 1、60、3600、43200)或 `'1D'`；交易所不支援之值由其回 400 |
 
-選項之檢測依「輸入參數之檢測機制」：必須參數(位置參數)無效即拋(Promise 者 reject)；`undefined` 與 `null` 視為未給；影響資料口徑(`moneyness`、`priceInCoin`、`minDte`、`resolution`)與下載來源與範圍(`hostHistory`、`hostLive`、`dayEnd`)之選項給了而無效即拋，不改用預設；已移除之 `proxy` 給了即拋(靜默忽略會使原本經代理之請求改為直連)；其餘執行參數(重試、逾時、節流、寬限、單頁筆數)給了而無效改用預設，整數類接受數字字串並轉為數值。
+選項之檢測依「輸入參數之檢測機制」：必須參數(位置參數)無效即拋(Promise 者 reject)；`opt` 只讀一般物件之自有屬性，`undefined` 與 `null`(`opt` 本身或各選項)視為未給；影響資料口徑(`moneyness`、`priceInCoin`、`minDte`、`resolution`)與下載來源與範圍(`hostHistory`、`hostLive`、`dayEnd`)之選項給了而無效或讀取拋錯即拋，不改用預設，故讀這類選項之函式遇 `opt` 非一般物件即拋 `invalid opt: must be a readable object`；已移除之 `proxy` 給了或讀取拋錯即拋(靜默忽略會使原本經代理之請求改為直連)；其餘執行參數(重試、逾時、節流、寬限、單頁筆數)給了而無效或讀取拋錯改用預設，`opt` 非一般物件時亦改用預設，整數類接受數字字串並轉為數值。
 
 ### 代理
 

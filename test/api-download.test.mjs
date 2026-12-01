@@ -490,6 +490,20 @@ describe('api-download', function() {
         //dayEnd決定下載之範圍: 給了而無效即拋, 不改用預設; undefined與null為未給
         await bad(['ETH', 'option', fd, '2024-03-01', { dayEnd: secret }], 'invalid opt.dayEnd: must be a day string in YYYY-MM-DD')
         await bad(['ETH', 'option', fd, '2024-03-01', { dayEnd: 20240301 }], 'invalid opt.dayEnd: must be a day string in YYYY-MM-DD')
+
+        //dspec 輸入參數之檢測機制 §4 V4: 含決定下載範圍之dayEnd, 故opt非一般物件即reject(不以預設之範圍下載); dayEnd讀取拋錯即reject(訊息不帶拋出之內容)
+        let pr = Proxy.revocable({}, {})
+        pr.revoke()
+        for (let o of [pr.proxy, [], new Map([['dayEnd', '2024-03-01']]), Object.create({ dayEnd: '2024-03-01' })]) {
+            await bad(['ETH', 'option', fd, '2024-03-01', o], 'invalid opt: must be a readable object')
+        }
+        let boom = Object.defineProperty({}, 'dayEnd', {
+            enumerable: true,
+            get() {
+                throw new Error(secret)
+            },
+        })
+        await bad(['ETH', 'option', fd, '2024-03-01', boom], 'invalid opt.dayEnd: must be a day string in YYYY-MM-DD')
         assert.ok(srv.requests.length === 0 && !fs.existsSync(fd), '必須參數無效時不應送請求或建夾')
         assert.ok((await wdd.saveTrades('ETH', 'option', fd, '2024-03-01', { dayEnd: null })).saved.length === 2, 'dayEnd為null應視為未給')
         assert.ok((await wdd.saveTrades('ETH', 'option', fd, '2024-03-01', null)).skipped === 2, 'opt為null應視為未給')
@@ -604,6 +618,23 @@ describe('api-download', function() {
         for (let bad of [secret, 0, -60, 1.5, '1d', true, {}]) {
             await assert.rejects(() => wdd.downloadVolIndex('ETH', a, a + H, { resolution: bad }), (e) => e.message === 'invalid opt.resolution: must be a positive integer in seconds or 1D' && !e.message.includes(secret))
         }
+
+        //dspec 輸入參數之檢測機制 §4 V4: resolution讀取拋錯即reject; opt非一般物件即reject(含決定取樣間隔之resolution), 存檔者不建夾
+        let boom = Object.defineProperty({}, 'resolution', {
+            enumerable: true,
+            get() {
+                throw new Error(secret)
+            },
+        })
+        await assert.rejects(() => wdd.downloadVolIndex('ETH', a, a + H, boom), (e) => e.message === 'invalid opt.resolution: must be a positive integer in seconds or 1D')
+        let pr = Proxy.revocable({}, {})
+        pr.revoke()
+        let fdNo = path.join(fresh('D8c'), 'sub')
+        for (let o of [pr.proxy, [], new Map(), Object.create({ resolution: 60 })]) {
+            await assert.rejects(() => wdd.downloadVolIndex('ETH', a, a + H, o), (e) => e.message === 'invalid opt: must be a readable object')
+            await assert.rejects(() => wdd.saveVolIndex('ETH', path.join(fdNo, 'v.csv'), a, a + H, o), (e) => e.message === 'invalid opt: must be a readable object')
+        }
+        assert.ok(!fs.existsSync(fdNo), '選項無效時不應建夾')
         assert.ok(srv.requests.length === 0, '解析度無效時不應送請求')
 
         //必須參數
@@ -613,7 +644,7 @@ describe('api-download', function() {
         await assert.rejects(() => wdd.saveVolIndex('ETH', fp, 'x', b), /invalid tStart/)
     })
 
-    it('D9 WDwdataDeribit之選項: 主機決定下載來源, 給了而無效即拋(不改用預設), 已移除之opt.proxy給了即拋; 訊息不帶輸入值; 主機之尾端斜線與路徑', async function() {
+    it('D9 WDwdataDeribit之選項: 主機決定下載來源, 給了而無效或讀取拋錯即拋(不改用預設), opt非一般物件即拋, 已移除之opt.proxy給了即拋; 訊息不帶輸入值; 主機之尾端斜線與路徑', async function() {
         let secret = 'sec-ret-val'
         let bad = (o, msg) => assert.throws(() => WDwdataDeribit(o), (e) => e.message === msg && !e.message.includes(secret))
         let hostMsg = (k) => `invalid opt.${k}: must be an http(s) url without credentials, query or hash`
@@ -629,6 +660,32 @@ describe('api-download', function() {
         bad({ proxy: secret }, proxyMsg)
         bad({ proxy: { protocol: 'https', host: 'proxy.example', port: 8080, auth: { username: 'u', password: secret } } }, proxyMsg)
         bad({ proxy: false }, proxyMsg)
+
+        //dspec 輸入參數之檢測機制 §4 V4鍵層: 讀取拋錯(存取器拋錯)即拋該鍵之訊息, 不改用預設主機; 代理無從得知是否給了, 不靜默直連
+        let boom = (k) => Object.defineProperty({}, k, {
+            enumerable: true,
+            get() {
+                throw new Error(secret)
+            },
+        })
+        bad(boom('hostHistory'), hostMsg('hostHistory'))
+        bad(boom('hostLive'), hostMsg('hostLive'))
+        bad(boom('proxy'), proxyMsg)
+
+        //V4: 含決定下載來源之主機, 故opt非一般物件(已撤銷之Proxy、陣列、類別實例、Map、自訂原型之物件、函數、原始值)即拋; 無原型之一般物件照讀
+        let pr = Proxy.revocable({}, {})
+        pr.revoke()
+        class Cfg {
+            constructor() {
+                this.hostHistory = 'https://h.example'
+            }
+        }
+        for (let o of [pr.proxy, [], new Cfg(), new Map(), Object.create({ hostHistory: 'https://h.example' }), () => 0, 5, 'x', true]) {
+            bad(o, 'invalid opt: must be a readable object')
+        }
+        let np = Object.create(null)
+        np.hostLive = secret
+        bad(np, hostMsg('hostLive'))
 
         //主機之選項先於代理之拒絕(各自之訊息)
         bad({ hostHistory: secret, proxy: {} }, hostMsg('hostHistory'))

@@ -1,5 +1,5 @@
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import { fail, toNum, readStrict, isPosNum } from './opts.mjs'
+import { fail, toNum, isPosNum } from './opts.mjs'
 import { parseInstrument } from './trades.mjs'
 
 
@@ -30,12 +30,12 @@ let binOf = (x, edges) => {
 }
 
 
-//readCfg, 彙整之口徑選項(決定格之歸屬與權利金之意義, 給了而無效即拋, 不改用預設)
+//readCfg, 彙整之口徑選項(決定格之歸屬與權利金之意義, 以rd.strict讀: 給了而無效或讀取拋錯即拋, opt非一般物件即拋, 不改用預設)
 let readCfg = (opt) => {
     let rd = getOptReader('w-dwdata-deribit aggregateTrades', opt)
-    let moneyness = readStrict(rd, 'moneyness', 'pct', (v) => v === 'pct' || v === 'std', 'one of pct, std')
-    let priceInCoin = readStrict(rd, 'priceInCoin', true, (v) => typeof v === 'boolean', 'a boolean')
-    let minDte = readStrict(rd, 'minDte', 1 / 24, isPosNum, 'a positive number')
+    let moneyness = rd.strict('moneyness', 'pct', (v) => v === 'pct' || v === 'std', 'one of pct, std')
+    let priceInCoin = rd.strict('priceInCoin', true, (v) => typeof v === 'boolean', 'a boolean')
+    let minDte = rd.strict('minDte', 1 / 24, isPosNum, 'a positive number')
     return { moneyness, priceInCoin, minDte: toNum(minDte) }
 }
 
@@ -69,7 +69,7 @@ let keyWith = (t, cfg) => {
 /**
  * 一筆成交所屬之格之鍵 `${C|P}${B|S}|${價性級}|${日數級}`(C買權、P賣權；B主動買、S主動賣)。
  * 無從歸格者回null：合約名不合、指數價或口數非正、已過到期、主動方不明；'std'另須有正之隱含波動率。
- * 口徑選項(moneyness、minDte)決定格之歸屬，給了而無效即拋(訊息為'invalid opt.<名稱>: must be <種類>'，不帶輸入值)。
+ * 口徑選項(moneyness、minDte)決定格之歸屬，給了而無效或讀取拋錯即拋(訊息為'invalid opt.<名稱>: must be <種類>'，不帶輸入值)；opt非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)即拋'invalid opt: must be a readable object'。
  *
  * @function cellKeyOf
  * @param {Object} t - 正規化後之成交 { ts, name, dir, amount, price, iv, index }
@@ -88,7 +88,7 @@ let cellKeyOf = (t, opt = {}) => {
  *
  * @function aggregateTrades
  * @param {Array} trades - 正規化後之成交(readTrades之trades)
- * @param {Object} [opt={}] - 設定參數，口徑選項給了而無效即拋
+ * @param {Object} [opt={}] - 設定參數，口徑選項給了而無效或讀取拋錯即拋，opt非一般物件即拋(見cellKeyOf)
  * @param {String} [opt.moneyness='pct'] - 價性之口徑，見cellKeyOf
  * @param {Number} [opt.minDte=1/24] - 'std'之距到期日數下限，見cellKeyOf
  * @param {Boolean} [opt.priceInCoin=true] - 權利金之報價是否以標的幣計：true(反向合約)⇒權利金(美元) = 價 × 指數價 × 口數；false ⇒ 價 × 口數

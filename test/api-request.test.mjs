@@ -209,7 +209,7 @@ describe('api-request', function() {
         assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait), [220])
     })
 
-    it('Q6 選項: 給了而無效改用預設(不拋), 數字字串轉為數值, debug時警告且不含輸入值', async function() {
+    it('Q6 選項: 給了而無效、讀取拋錯改用預設(不拋), opt非一般物件時各鍵視為未給, 數字字串轉為數值, debug時警告且不含輸入值', async function() {
         let msgs = []
         let evs = []
         let secret = 'sec-ret-xyz'
@@ -246,6 +246,40 @@ describe('api-request', function() {
         let pr = Proxy.revocable({}, {})
         pr.revoke()
         assert.ok(makeClient(pr.proxy), '不可讀之opt應視為未給')
+
+        //V4(dspec 輸入參數之檢測機制 §4): 請求端只有執行參數(無K3例外之鍵), opt非一般物件(類別實例)時各鍵視為未給而用預設, 不拋; 其debug、funLog、onTrace亦不讀
+        msgs.length = 0
+        let evs4 = []
+        class Cfg {
+            constructor() {
+                this.retryTimes = 0
+                this.debug = true
+                this.funLog = (m) => msgs.push(m)
+                this.onTrace = (e) => evs4.push(e)
+            }
+        }
+        let c4 = makeClient(new Cfg())
+        S.plan = []
+        plan(503, 503, 503, 503)
+        await assert.rejects(() => c4.getResult(url(), {}), (e) => e.attempts === 4)
+        assert.ok(evs4.length === 0 && msgs.length === 0, `類別實例之opt不應被讀 ${evs4.length} ${msgs.length}`)
+
+        //V4鍵層: 讀取拋錯之鍵改用預設(retryTimes預設3 ⇒ 共4次嘗試), debug時警告(reason為unreadable), 不含拋出之內容
+        getOptReader.resetWarned()
+        let info = []
+        let c5 = makeClient({
+            minGapMs: 0,
+            timeRetry: 5,
+            get retryTimes() {
+                throw new Error(secret)
+            },
+            debug: true,
+            funLog: (m, o) => info.push([m, o.reason]),
+        })
+        S.plan = []
+        plan(503, 503, 503, 503)
+        await assert.rejects(() => c5.getResult(url(), {}), (e) => e.attempts === 4)
+        assert.deepStrictEqual(info, [['[w-dwdata-deribit request] invalid opt.retryTimes: must be a non-negative integer, using default 3', 'unreadable']])
     })
 
     it('Q7 onTrace: 事件凍結、回調拋錯或回傳rejection皆不影響請求、未給或非函數時照常運作', async function() {
@@ -349,7 +383,7 @@ describe('api-request', function() {
         assert.deepStrictEqual(waits(evs).map((x) => x[1]), [1, 3])
     })
 
-    it('Q10 opt.proxy已移除: 給了(非undefined、null)即拋固定訊息(不帶值)且不送任何請求; undefined、null、未給照常直連', async function() {
+    it('Q10 opt.proxy已移除: 給了(非undefined、null)或讀取拋錯即拋固定訊息(不帶值)且不送任何請求; undefined、null、未給照常直連', async function() {
         let msg = 'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY'
         let seen = []
         let px = await startServer((req, res) => {
@@ -370,17 +404,19 @@ describe('api-request', function() {
                 let o = { minGapMs: 0, hostHistory: srv.host, hostLive: srv.host, proxy: bads[i] }
                 assert.throws(() => WDwdataDeribit(o), (e) => e.message === msg && e.cause === undefined, `第${i}種proxy應拒`)
             }
-            assert.ok(srv.requests.length === 0 && seen.length === 0, `拒絕時不應送出任何請求 ${srv.requests.length} ${seen.length}`)
-
-            //undefined、null、未給: 照常(直連目標); 讀取拋錯之存取器視為未給(同其他選項)
+            //讀取拋錯之存取器: 無從得知是否給了代理, 同給了即拋(不靜默直連; dspec 輸入參數之檢測機制 §4 V4鍵層、V11), 訊息不帶拋出之內容
             let unreadable = {
                 minGapMs: 0,
                 hostHistory: srv.host,
                 get proxy() {
-                    throw new Error('x')
+                    throw new Error(secret)
                 },
             }
-            let goods = [{ minGapMs: 0, hostHistory: srv.host, proxy: undefined }, { minGapMs: 0, hostHistory: srv.host, proxy: null }, { minGapMs: 0, hostHistory: srv.host }, unreadable]
+            assert.throws(() => WDwdataDeribit(unreadable), (e) => e.message === msg && e.cause === undefined, '讀取拋錯之proxy應拒')
+            assert.ok(srv.requests.length === 0 && seen.length === 0, `拒絕時不應送出任何請求 ${srv.requests.length} ${seen.length}`)
+
+            //undefined、null、未給: 照常(直連目標)
+            let goods = [{ minGapMs: 0, hostHistory: srv.host, proxy: undefined }, { minGapMs: 0, hostHistory: srv.host, proxy: null }, { minGapMs: 0, hostHistory: srv.host }]
             for (let o of goods) {
                 S.plan.push((req, res) => sendJson(res, 200, { jsonrpc: '2.0', result: { trades: [], has_more: false } }))
                 assert.deepStrictEqual(await WDwdataDeribit(o).downloadTrades('ETH', 'option', 1000, 2000), { trades: [], pages: 1 })
