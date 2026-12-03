@@ -734,4 +734,107 @@ describe('api-download', function() {
             await live.close()
         }
     })
+
+    it('D11 日之清單(saveTrades逐日、readTrades之缺日): 跨月跨年與閏年、起訖相同、起晚於迄、年份0000~0099、時間戳之兩端、非真實存在之日', async function() {
+        let startOf = (day) => Date.parse(`${day}T00:00:00Z`)
+        let msgDay = (name) => `invalid ${name}: must be a day string in YYYY-MM-DD`
+
+        //現在 = 2101-01-01(取樣之日皆已完整): 清單須與手算者相同, 每日一個請求, 起訖為該日之[00:00, 次日00:00)
+        fc.set(Date.UTC(2101, 0, 1))
+        let wdd = mk()
+        let spans = [
+            ['2023-12-30', '2024-01-02', ['2023-12-30', '2023-12-31', '2024-01-01', '2024-01-02']], //跨年
+            ['2024-04-30', '2024-05-01', ['2024-04-30', '2024-05-01']], //跨月
+            ['2024-02-28', '2024-03-01', ['2024-02-28', '2024-02-29', '2024-03-01']], //閏年
+            ['2023-02-28', '2023-03-01', ['2023-02-28', '2023-03-01']], //平年
+            ['2000-02-28', '2000-03-01', ['2000-02-28', '2000-02-29', '2000-03-01']], //400整除之世紀年為閏年
+            ['2100-02-28', '2100-03-01', ['2100-02-28', '2100-03-01']], //100整除之世紀年非閏年
+            ['2024-03-15', '2024-03-15', ['2024-03-15']], //起訖相同
+            ['2024-03-16', '2024-03-15', []], //起晚於迄
+            ['0099-12-31', '0100-01-01', ['0099-12-31', '0100-01-01']], //年份0000~0099不對映為1900年代
+            ['0000-01-01', '0000-01-01', ['0000-01-01']], //可表示之最早日
+        ]
+        for (let i = 0; i < spans.length; i++) {
+            let [s, e, want] = spans[i]
+            let fd = fresh(`D11a${i}`)
+            srv.requests.length = 0
+            let r = await wdd.saveTrades('ETH', 'option', fd, s, { dayEnd: e })
+            assert.deepStrictEqual(r.saved.map((x) => x.day), want, `${s}~${e}之日清單`)
+            assert.ok(r.days === want.length && r.skipped === 0 && r.failed.length === 0, `${s}~${e}之回傳 ${JSON.stringify(r)}`)
+            assert.deepStrictEqual(filesIn(fd), want.map((d) => `${d.slice(0, 4)}/${d}.csv.gz`), `${s}~${e}之每日檔`)
+            assert.deepStrictEqual(tradeQs().map((q) => [q.get('start_timestamp'), q.get('end_timestamp')]), want.map((d) => [String(startOf(d)), String(startOf(d) + DAY - 1)]), `${s}~${e}之請求起訖`)
+        }
+
+        //迄於最近一個已完整之日(現在減寬限所在UTC日之前一日), 跨年界: 寬限(預設10分)恰過即含12-31; 給了晚於它之dayEnd者亦以它為迄
+        let at = Date.UTC(2024, 0, 1, 0, 10)
+        let lasts = [
+            [at, '2023-12-31', {}, ['2023-12-31']],
+            [at - 1, '2023-12-31', {}, []],
+            [at - 1, '2023-12-30', {}, ['2023-12-30']],
+            [at, '2023-12-30', { dayEnd: '2024-01-05' }, ['2023-12-30', '2023-12-31']],
+            [at, '2023-12-30', { dayEnd: '2023-12-30' }, ['2023-12-30']],
+            [at - 1, '2023-12-29', { dayEnd: '2023-12-31' }, ['2023-12-29', '2023-12-30']],
+            //寬限滿一日以上者整段計入: 1日 ⇒ 迄於03-01(不是03-02); 上限2147483647毫秒(約24.86日) ⇒ 迄於02-06
+            [Date.UTC(2024, 2, 3, 0, 10), '2024-03-01', { timeGrace: '86400000' }, ['2024-03-01']],
+            [Date.UTC(2024, 2, 3), '2024-02-05', { timeGrace: 2147483647 }, ['2024-02-05', '2024-02-06']],
+        ]
+        for (let i = 0; i < lasts.length; i++) {
+            let [now, dayStart, opt, want] = lasts[i]
+            fc.set(now) //時鐘往回撥, 須另建下載器
+            let r = await mk().saveTrades('ETH', 'option', fresh(`D11b${i}`), dayStart, opt)
+            assert.deepStrictEqual(r.saved.map((x) => x.day), want, `第${i}案之日清單`)
+            assert.ok(r.days === want.length, `第${i}案之日數 ${r.days}`)
+        }
+
+        //系統時鐘超出年份9999(now − timeGrace之UTC日非4位數年份): 無法表示之日, 視為沒有已完整之日, 不送請求(規則帳本R15之已知差異)
+        fc.set(253402300800000 + 600000)
+        srv.requests.length = 0
+        let rFar = await mk().saveTrades('ETH', 'option', fresh('D11e'), '9999-12-30', { dayEnd: '9999-12-30' })
+        assert.ok(rFar.days === 0 && rFar.saved.length === 0 && srv.requests.length === 0, `超出年份9999之時鐘 ${JSON.stringify(rFar)}`)
+
+        //非真實存在之日、非標準寫法、非原始字串: dayStart與dayEnd皆拋, 不送請求、不建夾
+        srv.requests.length = 0
+        let fdBad = fresh('D11c')
+        let notDays = ['2023-02-29', '2100-02-29', '2024-04-31', '2024-13-01', '2024-00-10', '2024-01-00', '10000-01-01', '-000001-01-01', ' 2024-03-01', '2024-03-01\n', '2024-03-01T00', '', 20240301, Object('2024-03-01'), ['2024-03-01']]
+        for (let i = 0; i < notDays.length; i++) {
+            await assert.rejects(() => wdd.saveTrades('ETH', 'option', fdBad, notDays[i]), (e) => e.message === msgDay('dayStart'), `第${i}種dayStart`)
+            await assert.rejects(() => wdd.saveTrades('ETH', 'option', fdBad, '2024-03-01', { dayEnd: notDays[i] }), (e) => e.message === msgDay('opt.dayEnd'), `第${i}種dayEnd`)
+        }
+        assert.ok(srv.requests.length === 0 && !fs.existsSync(fdBad), '無效之日不應送請求或建夾')
+
+        //readTrades之缺日 = [tStart, tEnd)所及之UTC日(含起訖同日者)
+        let fdR = fresh('D11d')
+        let miss = (a, b) => wdd.readTrades(fdR, a, b).missingDays
+        let reads = [
+            [Date.parse('2023-12-31T12:00:00Z'), Date.parse('2024-01-01T12:00:00Z'), ['2023-12-31', '2024-01-01']],
+            [startOf('2024-02-28'), startOf('2024-03-01'), ['2024-02-28', '2024-02-29']],
+            [startOf('2023-02-28'), startOf('2023-03-01') + 1, ['2023-02-28', '2023-03-01']],
+            [startOf('2024-03-15'), startOf('2024-03-16'), ['2024-03-15']],
+            [startOf('2024-03-15') + H, startOf('2024-03-15') + H + 1, ['2024-03-15']],
+            [-1, 1, ['1969-12-31', '1970-01-01']],
+            [startOf('0100-01-01') - 1, startOf('0100-01-01') + 1, ['0099-12-31', '0100-01-01']],
+            [-62167219200000, -62167219199999, ['0000-01-01']],
+            [253402300799998, 253402300799999, ['9999-12-31']],
+        ]
+        for (let [a, b, want] of reads) {
+            assert.deepStrictEqual(miss(a, b), want, `[${a}, ${b})之缺日`)
+        }
+
+        //時間戳限於年份0000~9999, 超出即拋(故日清單之兩端恆為4位數年份之日字串, 不會靜默得空清單); 起訖可給數字字串
+        assert.throws(() => miss(-62167219200001, 0), (e) => e.message === 'invalid tStart: must be a timestamp in milliseconds')
+        assert.throws(() => miss(0, 253402300800000), (e) => e.message === 'invalid tEnd: must be a timestamp in milliseconds')
+        assert.deepStrictEqual(miss(' -1 ', '1'), ['1969-12-31', '1970-01-01'])
+
+        //跨年界之實際檔(分屬兩個年份夾): 兩日之成交皆讀到, 不列缺
+        let fdY = fresh('D11f')
+        let rowAt = (ts, id) => `${ts},${id},ETH-29MAR24-3400-C,buy,1.5,0.02,55,3300,0.021`
+        for (let [day, ts, id] of [['2023-12-31', startOf('2024-01-01') - 1, 'Y-1'], ['2024-01-01', startOf('2024-01-01'), 'Y-2']]) {
+            let fp = fpOfDay(fdY, day)
+            fs.mkdirSync(path.dirname(fp), { recursive: true })
+            fs.writeFileSync(fp, zlib.gzipSync(Buffer.from(`ts,id,name,dir,amount,price,iv,index,mark\n${rowAt(ts, id)}\n`)))
+        }
+        let rY = wdd.readTrades(fdY, startOf('2024-01-01') - 1, startOf('2024-01-01') + 1)
+        assert.deepStrictEqual(rY.trades.map((t) => t.id), ['Y-1', 'Y-2'])
+        assert.deepStrictEqual(rY.missingDays, [])
+    })
 })

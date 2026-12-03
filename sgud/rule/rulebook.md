@@ -17,7 +17,7 @@
 
 - 職責:Deribit 公開行情(不需金鑰)之下載與落檔(逐筆成交每日檔、波動指數 CSV),以及由每日檔彙整之格與每日基本量(純函式,與合約名之解析綁在一起,故 `aggregateTrades`、`summarizeCells` 皆留本套件).
 - **不含**:定時同步(使用端以排程呼叫 `saveTrades`)、當下之鏈快照、幣安之選擇權資料、因子之計算與目錄、任何需金鑰之端點與下單.
-- 外部依賴只有 `wsemi`(版本同 w-dwdata-binance);不新增其他外部依賴.HTTP 用 Node 內建之 `fetch`(R14),不用 `axios`、`undici` 等套件.
+- 外部依賴只有 `wsemi`(`^1.9.97` 起,R15);不新增其他外部依賴,`dayjs` 由 `wsemi` 提供、本套件不宣告也不直接匯入.HTTP 用 Node 內建之 `fetch`(R14),不用 `axios`、`undici` 等套件.
 - 盤點:`Grep "^import" src` 之外部套件只應有 `wsemi/src/*` 與 Node 內建(`fs`、`path`、`zlib`);`Grep "axios" src package.json toolg` 應無.
 
 ### R2 逐筆成交之存放格式(主控裁定 1)
@@ -74,7 +74,7 @@
 ### R8 輸入之檢測(dspec〈輸入參數之檢測機制〉)
 
 - opt 之逐鍵讀取一律經 wsemi `getOptReader`(1.9.91 起只讀一般物件之自有屬性、每鍵只取一次並快取),不自寫讀取函數:嚴格之鍵用 `rd.strict`,整數類執行參數用 `rd.int`(`iseint` 判定,通過後以 `cint` 轉數值,`-0` 以 0 計),其餘用 `rd`/`rd.read`;有效數字類(`minDte`)以 `isenum` 判定、必須參數之時間戳以 `iseint` 判定後經 `toNum` 轉數值(數字字串去頭尾空白,`-0` 以 0 計);`opt.debug` 為 `true` 時警告(固定詞彙,不含輸入值;讀取拋錯之鍵亦警告).
-- 必須參數:`currency`、`kind`、`fdTrades`、`fp` 為非空字串(不含 NUL);`tStart`、`tEnd` 為毫秒時間戳且 `tEnd > tStart`;`dayStart` 為真實存在之 UTC 日.無效即拋(Promise 者 reject),先於任何連網與寫檔,訊息 `invalid <名稱>: must be <種類>`,不帶輸入值.
+- 必須參數:`currency`、`kind`、`fdTrades`、`fp` 為非空字串(不含 NUL);`tStart`、`tEnd` 為毫秒時間戳(`iseint` 之 `use: 'timestamp'`,即年份 0000~9999)且 `tEnd > tStart`;`dayStart` 為真實存在之 UTC 日(wsemi `isday`).無效即拋(Promise 者 reject),先於任何連網與寫檔,訊息 `invalid <名稱>: must be <種類>`,不帶輸入值.
 - 嚴格之鍵(dspec〈輸入參數之檢測機制〉K3 例外;以 `rd.strict` 讀,給了而無效或讀取拋錯即拋 `invalid opt.<鍵>: must be <種類>`,不改用預設):`hostHistory`、`hostLive`(下載來源;`readHost`)、`dayEnd`(下載範圍)、`moneyness`、`priceInCoin`、`minDte`(格之歸屬與權利金之意義)、`resolution`(取樣間隔).
 - 給了即拋者(已移除之選項):`proxy`(網路出口;靜默忽略會使原本經代理之請求改為直連),`rd.status` 非 `'absent'`(給了非 `undefined`／`null` 之值,或讀取拋錯)皆拋固定訊息,見 R14.
 - 給了而無效或讀取拋錯改用預設者:`minGapMs`、`retryTimes`、`timeRetry`、`timeRetryMax`、`timeRequest`、`timeGrace`、`netFailTimes`、`count`.
@@ -118,7 +118,7 @@
 - 理由:原型之成交為半開而波動指數為含兩端,使用端以相同之日界呼叫兩者時,邊界點於相鄰兩日各出現一次.統一後相鄰區間 `[a, b)`、`[b, c)` 之結果相接,不重複、不遺漏.
 - `saveTrades` 之 `dayStart`、`opt.dayEnd` 以 UTC 日為單位(含 `opt.dayEnd` 該日),不屬時間戳區間,不改.
 - README 之區間語意只在〈Time ranges〉一處說明,各函式之列只寫「區間內」.
-- 盤點(各函式之端點判定處,皆應為 `< tEnd` 或 `≤ tEnd − 1`):`Grep "needRange|endInc|r\.ts <|t < b|p\[0\] <" src`(共 `trades.mjs` 之 `endInc`、`r.ts < b`、`t < b` 與 `volIndex.mjs` 之 `p[0] < b`);`Grep "<= b|\[tStart, tEnd\]" src README.md g-ETH.mjs`(應無;`<= endInc` 僅 `trades.mjs` 一處,`endInc` 即 `tEnd − 1`).
+- 盤點(各函式之端點判定處,皆應為 `< tEnd` 或 `≤ tEnd − 1`):`Grep "needRange|endInc|r\.ts <|b - 1|p\[0\] <" src`(共 `trades.mjs` 之 `endInc`、`r.ts < b`、`readTrades` 之 `dayOfTs(b - 1)` 與 `volIndex.mjs` 之 `p[0] < b`);`Grep "<= b|\[tStart, tEnd\]" src README.md g-ETH.mjs`(應無;`<= endInc` 僅 `trades.mjs` 一處,`endInc` 即 `tEnd − 1`).
 - 測試:`api-download` D1(成交下載之迄點與起點)、D3(讀取之迄點、起點與跨日界之缺日)、D8(波動指數之半開邊界、相鄰區間相接、相鄰兩檔之資料列相接);變異 T02、T03、T15、T16、T18、V02、V03、V09~V12(`V10` 為改回含迄點).
 
 ### R14 HTTP 用戶端:Node 內建之 `fetch`(主控 2026-11-30:以內建 fetch 取代 axios;1.0.6 之後之版本,破壞性變更)
@@ -131,3 +131,13 @@
 - 盤點:`Grep "fetch\(" src`(只應在 `src/request.mjs` 一處呼叫);`Grep "redirect:" src`(只應為 `'manual'`);`Grep "dispatcher|HTTP_PROXY|undici|URLSearchParams" src`(只應有說明之註解與固定訊息).
 - 測試:`api-request` Q10(代理之拒)、Q12 與 Q18(查詢字串)、Q13(轉址與狀態)、Q14(本體)、Q15(逾時涵蓋本體)、Q16(Retry-After)、Q17(內建逾時之分類,以拋出同形錯誤之替身);`api-download` D9;手動 `node test/tools/envProxy.mjs`(環境變數之代理,6 案);變異 R14、R20~R35、Q01~Q09、W07、O01、O09~O11.
 - 改本條之實作時,以改前版之 src 複本與**自建之發布檔**兩者對同一假伺服器逐案比對請求紀錄、回傳、事件、等待與落檔(對拍工具不入版控;作法見經驗檔).1.0.6 之發布檔(`main` 所指)打包 axios 之瀏覽器版(實際經內建 `fetch`),`opt.proxy` 與代理之環境變數在其中本就不生效,行為與其 src 不同.
+
+### R15 日期處理用 wsemi 之日期函數(使用者 2026-12-03 裁示,第 846 項;dspec〈自有套件之共用依賴宣告〉二)
+
+- 不自寫曆法運算:日字串之判定用 `isday`(`dayStart`、`opt.dayEnd`);日之清單用 `getTimeBetween(起, 迄, 'days')`(起訖相同回單一日、起晚於迄回空陣列,故 `wsemi` 須 `^1.9.97` 起);加減日用 `addDay`.日字串為固定寬度之標準寫法,先後以字串比較.
+- 清單之兩端須為有效之日字串:`getTimeBetween` 遇無效回 `[]`(靜默得空清單).`readTrades` 以 `needRange` 限時間戳於年份 0000~9999,`dayOfTs(a)`、`dayOfTs(b − 1)` 恆為標準寫法;放寬時間戳之範圍前須先處理此點.
+- 已知差異(不修):系統時鐘使 `now − timeGrace` 超出年份 9999 時,`dayOfTs` 非 4 位數年份、`addDay` 回 `''`,`saveTrades` 視為沒有已完整之日(`days: 0`、不送請求);原毫秒算法此時仍會下載指定 `dayEnd` 內之日、未指定 `dayEnd` 則拋 `invalid tEnd`.實際環境不可達,不另加分支(D11 釘住).
+- 日清單由 `getTimeBetween` 一次建出:10 年(3,653 日)約 3 ms;一萬年之極端範圍約數秒、約 280 MiB(逐日產生之舊寫法不需預先配置),不另處理.
+- 維持自寫者與理由:`dayOfTs`(毫秒轉 UTC 日)與 `tsOfDay`(UTC 日之起點毫秒)——wsemi 無毫秒與日字串互轉之函數;`parseInstrument` 之到期日(`DDMONYY` 之月名,`Date.UTC`);`DAY`(一個 UTC 日之毫秒長度,`downloadTrades` 之迄與距到期日數,屬時間長度而非曆法);`saveVolIndex` 回傳之 ISO 時刻字串.
+- 盤點:`Grep "Date\.|new Date|toISOString|getUTC|setUTC" src` 只應有:`timers.mjs` 之 `Date.now`、`trades.mjs` 之 `Date.UTC`(到期日)、`dayOfTs`、`tsOfDay`、`volIndex.mjs` 之 `toISOString`,以及 `WDwdataDeribit.mjs` JSDoc 範例;`Grep "from 'dayjs|isDayStr" src test package.json` 應無.
+- 測試:`api-download` D11(跨月跨年、閏年與世紀年、起訖相同、起晚於迄、寬限跨年界、年份 0000~0099、時間戳兩端與超界、非真實存在之日)、D6;`unit-aggregate` A2;變異 T08、T09、T18、T26、T31~T39.

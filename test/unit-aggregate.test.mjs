@@ -1,6 +1,6 @@
 //w-dwdata-deribit: 合約名之解析、成交之正規化與CSV、價性與日數之分級、格之彙整、基本量; 資料為手造(各值相異)
 import assert from 'assert'
-import { parseInstrument, normalizeTrade, csvOfTrades, tradesOfCsv, fpOfDay, isDayStr, tsOfDay } from '../src/trades.mjs'
+import { parseInstrument, normalizeTrade, csvOfTrades, tradesOfCsv, fpOfDay, dayOfTs, tsOfDay } from '../src/trades.mjs'
 import { M_EDGES_PCT, M_EDGES_STD, D_EDGES, binOf, cellKeyOf, aggregateTrades, cellSum, summarizeCells } from '../src/aggregate.mjs'
 import { toNum, needTs } from '../src/opts.mjs'
 
@@ -52,10 +52,9 @@ describe('unit-aggregate', function() {
         assert.throws(() => tradesOfCsv(`${head}1,ETH-1,ETH-9JUN23-1850-P,buy,1,2,3,4,5,6\n`), /unexpected row/)
         assert.ok(fpOfDay('/x/trades', '2024-03-01').replace(/\\/g, '/') === '/x/trades/2024/2024-03-01.csv.gz', `每日檔之路徑不符 ${fpOfDay('/x/trades', '2024-03-01')}`)
 
-        //日字串: 須為真實存在之日期
-        assert.ok(isDayStr('2024-02-29') && isDayStr('0001-01-01') && !isDayStr('2023-02-29') && !isDayStr('2024-3-1') && !isDayStr('2024-03-01 ') && !isDayStr(20240301) && !isDayStr('2024-13-01') && !isDayStr(undefined), '日字串之判定不符')
-        assert.ok(tsOfDay('x', '2024-03-01') === Date.UTC(2024, 2, 1), '日之起點不符')
-        assert.throws(() => tsOfDay('dayStart', '2024-02-30'), (e) => e.message === 'invalid dayStart: must be a day string in YYYY-MM-DD')
+        //日之起點與時間戳所屬之UTC日(日字串之判定由wsemi之isday, 於saveTrades之dayStart、dayEnd核對, 見api-download D6、D11)
+        assert.ok(tsOfDay('2024-03-01') === Date.UTC(2024, 2, 1) && tsOfDay('0099-12-31') === -59011545600000, '日之起點不符')
+        assert.ok(dayOfTs(Date.UTC(2024, 2, 1) - 1) === '2024-02-29' && dayOfTs(Date.UTC(2024, 2, 1)) === '2024-03-01' && dayOfTs(-1) === '1969-12-31', '時間戳所屬之日不符')
     })
 
     it('A3 binOf、cellKeyOf: 價性級(百分比與標準化)與日數級', function() {

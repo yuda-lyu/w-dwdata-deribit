@@ -26,6 +26,14 @@
 - **發布檔與原始碼之行為可能不同**:1.0.6 之 `dist/`(由 rollup 以瀏覽器解析打包)用的是 `axios` 之瀏覽器版,在 Node 上走 axios 之 `fetch` 轉接器:`opt.proxy` 與代理之環境變數靜默不生效,而全部測試(匯入 `src/`)照樣綠.實測:套件庫下載之 1.0.6 發布檔、套件內之 `dist/`、以現行建置設定自 1.0.6 原始碼重建者三者雜湊相同;載入後對假代理 0 請求.改相依套件時,除原始碼外須載入自建之發布檔核對行為(假代理、請求標頭).同一行程比對兩個走 `fetch` 之版本時不可強制關閉伺服器端連線(共用連線池,下一版重用已關閉之連線而假紅).
 - **`npm uninstall` 之副作用**:會把 lockfile 之 `version` 同步成 `package.json` 之值、CRLF 改 LF,`package.json` 補結尾換行;需要最小差異時事後還原.
 
+## 2026-12-03 日期處理改用 wsemi 1.9.97(第 846 項)
+
+- **換函數前先對拍,確認有沒有語意差異**:`isDayStr` 對 `isday`(年 0000~9999 × 月 00~13 × 日 00~32 之格點、非字串與讀取拋錯之值、隨機字串)、舊毫秒日迴圈對 `getTimeBetween`/`addDay`,於四個時區皆 0 差異;工具以三種植入差異(各段至少一處)驗得出.因無差異,新測試於改前之碼即全綠(行為保持),鑑別力只能以變異證明.
+- **`getTimeBetween` 遇無效輸入回 `[]`**,在「列出缺日」這類用途是靜默得空(`missingDays: []` ⇒ `complete: true`):本套件靠 `needTs` 之 `use: 'timestamp'`(年份 0000~9999)擋住,D11 釘住超界即拋.
+- **改前之測試有缺口**:「`dayEnd` 晚於最近一個已完整之日」之變異(T26 之新形)以改前之 `api-download` 跑會存活,D11 補到.
+- **`npm i wsemi@latest` 之副作用**同 `npm uninstall`:lockfile 之 `version` 同步成 `package.json` 之值、`package.json` 補結尾換行;要最小差異須還原.
+- **打包面**:`isday` 經 `_dayjs.mjs` 把 `dayjs` 打包進 UMD(`getTimeBetween` 另帶 lodash 之 `map`、`times`),`dist/` 由約 74KB 增至約 95KB;`isday` 於 `dayjs` 不可用時會拋,故改相依後須載入自建之發布檔實跑日期參數,不只跑匯入 `src/` 之測試.
+
 ## 2026-12-01 改用 wsemi 1.9.91 之 `rd.strict`、`rd.int`(第 789 項)
 
 - **換之前先對拍,不憑讀碼判「直接換」**:`readInt` 與 `rd.int` 以 8 組 spec × 約 2 萬個輸入(含 `-0`、`' 7 '`、`'1e3'`、`'0x10'`、非字串)比回傳值(`Object.is`)與 debug 之警告字串,16 萬案全同;另以三種變異(不轉數值、預設描述不同、`-0` 不歸 0)驗對拍工具皆判為不同.`readStrict` 與 `rd.strict` 以 5 鍵 × 21 值 × 14 種 opt 形態對拍,差異恰為兩形:鍵之讀取拋錯(改拒 `invalid opt.<鍵>`)、opt 非一般物件(改拒 `invalid opt: must be a readable object`);一般物件、無原型、不可列舉之自有屬性、`undefined`/`null` 皆同.
