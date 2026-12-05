@@ -1,12 +1,12 @@
 {
   "name": "w-dwdata-deribit",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "main": "dist/w-dwdata-deribit.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.103"
+    "wsemi": "^1.9.104"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.34"
+    "w-package-tools": "^1.1.35"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
