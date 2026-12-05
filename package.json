@@ -1,9 +1,9 @@
 {
   "name": "w-dwdata-deribit",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "main": "dist/w-dwdata-deribit.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.97"
+    "wsemi": "^1.9.103"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.34"
