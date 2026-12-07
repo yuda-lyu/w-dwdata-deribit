@@ -1,12 +1,13 @@
 {
   "name": "w-dwdata-deribit",
-  "version": "1.0.16",
+  "version": "1.0.17",
+  "description": "Deribit公開行情之下載、落檔與選擇權成交彙整工具",
   "main": "dist/w-dwdata-deribit.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.106"
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -23,7 +24,19 @@
     "data",
     "deribit",
     "option",
-    "nodejs"
+    "nodejs",
+    "選擇權",
+    "逐筆成交",
+    "trades",
+    "DVOL",
+    "volatility-index",
+    "波動率指數",
+    "implied-volatility",
+    "隱含波動率",
+    "skew",
+    "偏斜",
+    "crypto",
+    "加密貨幣"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"

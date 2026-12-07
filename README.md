@@ -8,38 +8,25 @@ A download tool for Deribit public market data (no API key needed): per-day file
 [![npm download](https://img.shields.io/npm/dm/w-dwdata-deribit.svg)](https://npmjs.org/package/w-dwdata-deribit) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-dwdata-deribit.svg)](https://www.jsdelivr.com/package/npm/w-dwdata-deribit)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-dwdata-deribit/global.html).
+## 定位
+Deribit公開行情之下載、落檔與選擇權成交彙整工具
 
-## Breaking changes
+## 何時用 / 不適用
+- 適用:把 Deribit 之選擇權逐筆成交依 UTC 日下載存檔,已有檔之日不重抓(`saveTrades`、`readTrades`).
+- 適用:把逐筆成交彙整為格(買賣權、主動買賣、價性、距到期日數)與每日基本量,如賣權口數比、偏斜、價平隱含波動率,日界可自訂(`aggregateTrades`、`summarizeCells`、`summarizeRange`).
+- 適用:下載隱含波動指數(DVOL),或存成單一 CSV(`downloadVolIndex`、`saveVolIndex`).
+- 不適用:需金鑰之端點與下單.
+- 不適用:當下之鏈快照(未平倉量等)與定時同步任務(以排程自行呼叫 `saveTrades`).
+- 不適用:幣安之 K 線與資金費率等行情,請用 `w-dwdata-binance`.
 
-自 1.0.6 之後之版本起，HTTP 請求由 `axios` 改為 Node.js 內建之 `fetch`，不再相依 `axios`(於 Node.js 24 驗證)。
+## API 一覽
+<!-- wpt:api:start files=WDwdataDeribit.mjs -->
 
-> **⚠️ 經代理上網之使用者必讀：不再自動讀取代理之環境變數。**
-> 原本依 `axios` 之預設讀 `HTTP_PROXY`／`HTTPS_PROXY` 者，現在**必須另外設定 `NODE_USE_ENV_PROXY=1`**(或以 `node --use-env-proxy` 啟動；Node.js 24)，否則**一律直連**，不會有任何錯誤或警告。
->
-> ```
-> NODE_USE_ENV_PROXY=1  HTTPS_PROXY=http://<代理主機>:<埠>  node your-app.js
-> ```
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WDwdataDeribit | [opt], [opt.hostHistory], [opt.hostLive], [opt.minGapMs], [opt.retryTimes], [opt.timeRetry], [opt.timeRetryMax], [opt.timeRequest], [opt.onTrace], [opt.debug], [opt.funLog] | 建立Deribit公開行情之下載器(不需金鑰，只送公開之查詢參數)：選擇權逐筆成交之每日檔、彙整為格與每日基本量、隱含波動指數。 |
 
-- **`opt.proxy` 已移除**：給了(非 `undefined`／`null`)或讀取即拋錯(存取器拋錯)時，於建立下載器時拋錯 `invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY`(先於任何連網)。內建之 `fetch` 沒有逐次指定代理之方式，改用上述環境變數(整個行程一致)。
-- **`opt` 須為一般物件**(原型為 `Object.prototype` 或 `null`，只讀其自有屬性，每鍵只讀一次)：含「給了而無效即拋」之選項之函式(`WDwdataDeribit`、`saveTrades`、`aggregateTrades`、`summarizeRange`、`downloadVolIndex`、`saveVolIndex`)，`opt` 為陣列、函數、類別實例、`Map`、自訂原型之物件、原始值或不可讀之 Proxy 時拋錯(Promise 者 reject)`invalid opt: must be a readable object`，這類選項讀取即拋錯時亦拋該選項之 `invalid opt.<名稱>: …`(1.0.6 對前者讀其屬性，對後者改用預設)；只有執行參數之 `downloadTrades` 對前者各選項改用預設、不拋錯。
-- **1.0.6 之兩種匯入方式原本就不同**：套件入口(`dist/`，即 `import ... from 'w-dwdata-deribit'`)打包的是 `axios` 之瀏覽器版(實際以內建 `fetch` 送出)，故 `opt.proxy` 與代理之環境變數(未設 `NODE_USE_ENV_PROXY=1` 時)**本就不生效而靜默直連**；直接匯入原始碼(`src/`)者兩者皆生效。經套件入口使用者，現版與 1.0.6 之請求與回傳相同(於 Node.js 24.22.1 比對)，只差 `User-Agent`、`opt.proxy` 改為拋錯，以及超過內建 300 秒閒置逾時時之 `kind` 由 `network` 改為 `timeout`；下表之其他差異只適用匯入原始碼者。
-- **代理之環境變數之規則依 Node.js**(於 Node.js 24.22.1 核對)：`NODE_USE_ENV_PROXY` 之值須恰為 `1`；讀 `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`；**不讀 `ALL_PROXY`**(只設它者直連)；只設 `HTTP_PROXY` 時，https 之請求也經該代理(`axios` 為直連)；經代理時以 `CONNECT` 建立通道(http 之目標亦同)，代理須支援 `CONNECT`。
-
-匯入原始碼(`src/`)者之其他行為差異(內建 `fetch` 之固定行為，本套件無法以選項改變)：
-
-| 情形 | 1.0.6 之原始碼(`axios`) | 現在(`fetch`) |
-|---|---|---|
-| 主機之埠在 `fetch` 規格封鎖之列(如 25、6000、6665 ~ 6669、10080) | 照常連線 | 不送出請求，`kind: 'network'` |
-| 等回應標頭、或本體兩段資料之間超過 300 秒(`timeRequest` 設得大於 300000 時才會遇到) | 等到 `timeRequest` | 約 300 秒即中止，`kind: 'timeout'` |
-| 建立連線(含 TLS 交握)超過 10 秒 | 等到作業系統之連線逾時，或 `timeRequest`(後者為 `kind: 'timeout'`) | 約 10 秒即中止，`kind: 'network'` |
-| HTTP 407 | `kind: 'httpError'`，不重試 | `kind: 'network'`、`httpStatus: null`，重試 |
-| HTTP 421 | 送一次 | `fetch` 自動重送一次(每次嘗試送出兩個請求) |
-| `currency`、`kind` 含單引號(合法值不含) | 查詢字串帶原字元 | 帶 `%27`(解碼後相同) |
-| 請求標頭之用戶端預設值 | `User-Agent: axios/<版本>`、`Accept-Encoding: gzip, compress, deflate, br` | `User-Agent: node`、`Accept-Encoding: gzip, deflate`(https 為 `br, gzip, deflate`)，另帶 `Accept-Language: *`、`Sec-Fetch-Mode: cors` |
-
-除上表與伺服器之不合規回應(如 101、204／304 帶本體、`Content-Length` 之後有多餘位元組、`compress` 編碼，依 `fetch` 處置)外，查詢字串、結果之分類、重試與等待、`timeRequest` 之逾時、不跟隨轉址、回傳值與落檔皆同 1.0.6。
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -69,6 +56,38 @@ async function test() {
 
 }
 test()
+```
+
+## 用法
+以不連網之函數示範;下列成交為示意值,實際成交取自 `saveTrades` 存檔後之 `readTrades`.
+
+```alias
+import WDwdataDeribit from 'w-dwdata-deribit/src/WDwdataDeribit.mjs'
+
+let wdd = WDwdataDeribit()
+
+//解析選擇權合約名
+console.log(wdd.parseInstrument('ETH-29MAR24-3000-P'))
+// => { base: 'ETH', expiry: 1711699200000, strike: 3000, type: 'P' }
+
+//逐筆成交 → 格
+let ts = Date.parse('2024-03-01T00:00:00Z')
+let trades = [
+    { ts, name: 'ETH-29MAR24-3000-P', dir: 'buy', amount: 3, price: 0.05, iv: 70, index: 3000 },
+    { ts, name: 'ETH-29MAR24-3000-C', dir: 'sell', amount: 1, price: 0.06, iv: 60, index: 3000 },
+]
+let g = wdd.aggregateTrades(trades)
+console.log(g.n, g.skipped, Object.keys(g.cells))
+// => 2 0 [ 'PB|4|4', 'CS|4|4' ]
+
+//格 → 每日基本量(總口數、賣權口數比、價平隱含波動率)
+let s = wdd.summarizeCells(g.cells)
+console.log(s.total, s.pcr, s.atmIv)
+// => 4 0.75 67.5
+
+//下載至每日檔, 再以台北日界取用(需連網):
+//await wdd.saveTrades('ETH', 'option', './data/ETH/option', '2024-02-29', { dayEnd: '2024-03-01' })
+//let r = wdd.summarizeRange('./data/ETH/option', Date.parse('2024-02-29T16:00:00Z'), Date.parse('2024-03-01T16:00:00Z'))
 ```
 
 ## Functions
@@ -189,3 +208,36 @@ npm test
 ```
 
 測試以本機假伺服器(只聽 127.0.0.1 之系統配發埠)與假時鐘進行，不連外。
+
+## Breaking changes
+
+自 1.0.6 之後之版本起，HTTP 請求由 `axios` 改為 Node.js 內建之 `fetch`，不再相依 `axios`(於 Node.js 24 驗證)。
+
+> **⚠️ 經代理上網之使用者必讀：不再自動讀取代理之環境變數。**
+> 原本依 `axios` 之預設讀 `HTTP_PROXY`／`HTTPS_PROXY` 者，現在**必須另外設定 `NODE_USE_ENV_PROXY=1`**(或以 `node --use-env-proxy` 啟動；Node.js 24)，否則**一律直連**，不會有任何錯誤或警告。
+>
+> ```
+> NODE_USE_ENV_PROXY=1  HTTPS_PROXY=http://<代理主機>:<埠>  node your-app.js
+> ```
+
+- **`opt.proxy` 已移除**：給了(非 `undefined`／`null`)或讀取即拋錯(存取器拋錯)時，於建立下載器時拋錯 `invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY`(先於任何連網)。內建之 `fetch` 沒有逐次指定代理之方式，改用上述環境變數(整個行程一致)。
+- **`opt` 須為一般物件**(原型為 `Object.prototype` 或 `null`，只讀其自有屬性，每鍵只讀一次)：含「給了而無效即拋」之選項之函式(`WDwdataDeribit`、`saveTrades`、`aggregateTrades`、`summarizeRange`、`downloadVolIndex`、`saveVolIndex`)，`opt` 為陣列、函數、類別實例、`Map`、自訂原型之物件、原始值或不可讀之 Proxy 時拋錯(Promise 者 reject)`invalid opt: must be a readable object`，這類選項讀取即拋錯時亦拋該選項之 `invalid opt.<名稱>: …`(1.0.6 對前者讀其屬性，對後者改用預設)；只有執行參數之 `downloadTrades` 對前者各選項改用預設、不拋錯。
+- **1.0.6 之兩種匯入方式原本就不同**：套件入口(`dist/`，即 `import ... from 'w-dwdata-deribit'`)打包的是 `axios` 之瀏覽器版(實際以內建 `fetch` 送出)，故 `opt.proxy` 與代理之環境變數(未設 `NODE_USE_ENV_PROXY=1` 時)**本就不生效而靜默直連**；直接匯入原始碼(`src/`)者兩者皆生效。經套件入口使用者，現版與 1.0.6 之請求與回傳相同(於 Node.js 24.22.1 比對)，只差 `User-Agent`、`opt.proxy` 改為拋錯，以及超過內建 300 秒閒置逾時時之 `kind` 由 `network` 改為 `timeout`；下表之其他差異只適用匯入原始碼者。
+- **代理之環境變數之規則依 Node.js**(於 Node.js 24.22.1 核對)：`NODE_USE_ENV_PROXY` 之值須恰為 `1`；讀 `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`；**不讀 `ALL_PROXY`**(只設它者直連)；只設 `HTTP_PROXY` 時，https 之請求也經該代理(`axios` 為直連)；經代理時以 `CONNECT` 建立通道(http 之目標亦同)，代理須支援 `CONNECT`。
+
+匯入原始碼(`src/`)者之其他行為差異(內建 `fetch` 之固定行為，本套件無法以選項改變)：
+
+| 情形 | 1.0.6 之原始碼(`axios`) | 現在(`fetch`) |
+|---|---|---|
+| 主機之埠在 `fetch` 規格封鎖之列(如 25、6000、6665 ~ 6669、10080) | 照常連線 | 不送出請求，`kind: 'network'` |
+| 等回應標頭、或本體兩段資料之間超過 300 秒(`timeRequest` 設得大於 300000 時才會遇到) | 等到 `timeRequest` | 約 300 秒即中止，`kind: 'timeout'` |
+| 建立連線(含 TLS 交握)超過 10 秒 | 等到作業系統之連線逾時，或 `timeRequest`(後者為 `kind: 'timeout'`) | 約 10 秒即中止，`kind: 'network'` |
+| HTTP 407 | `kind: 'httpError'`，不重試 | `kind: 'network'`、`httpStatus: null`，重試 |
+| HTTP 421 | 送一次 | `fetch` 自動重送一次(每次嘗試送出兩個請求) |
+| `currency`、`kind` 含單引號(合法值不含) | 查詢字串帶原字元 | 帶 `%27`(解碼後相同) |
+| 請求標頭之用戶端預設值 | `User-Agent: axios/<版本>`、`Accept-Encoding: gzip, compress, deflate, br` | `User-Agent: node`、`Accept-Encoding: gzip, deflate`(https 為 `br, gzip, deflate`)，另帶 `Accept-Language: *`、`Sec-Fetch-Mode: cors` |
+
+除上表與伺服器之不合規回應(如 101、204／304 帶本體、`Content-Length` 之後有多餘位元組、`compress` 編碼，依 `fetch` 處置)外，查詢字串、結果之分類、重試與等待、`timeRequest` 之逾時、不跟隨轉址、回傳值與落檔皆同 1.0.6。
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-dwdata-deribit/global.html).
