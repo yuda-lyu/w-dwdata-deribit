@@ -1,10 +1,10 @@
 {
   "name": "w-dwdata-deribit",
-  "version": "1.0.19",
+  "version": "1.0.20",
   "description": "Deribit公開行情之下載、落檔與選擇權成交彙整工具",
   "main": "dist/w-dwdata-deribit.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.109"
+    "wsemi": "^1.9.110"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.40"
