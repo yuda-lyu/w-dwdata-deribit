@@ -8,6 +8,7 @@
 |---|---|---|---|
 | `downloadTrades`(依時刻分頁、以編號去重、半開區間;早於供應範圍 reject `outOfRange`) | 已完成 | R3、R16 | `api-download`(D1、D2、D2b、D13) |
 | `saveTrades`(逐UTC日存檔、續傳、寬限、失敗與停止;早於供應範圍之日不寫檔) | 已完成 | R2、R5、R16 | `api-download`(D3~D7、D14~D16) |
+| 寫檔(每日檔、波動指數檔):wsemi 之原子寫入,占用時重試,固定訊息 | 已完成(晚於 1.0.30) | R18 | `api-download`(D4、D17~D19) |
 | `getTradesStart`(來源現存最早成交之時刻)與供應範圍之判定 | 已完成(晚於 1.0.28,Gitea #395) | R16 | `api-download`(D12~D16) |
 | 欄值之型別與形狀(時刻欄、到期日、`cells`、口數與指數價) | 已完成(晚於 1.0.28) | R17 | `unit-aggregate`(A7~A10)、`api-download`(D4) |
 | `readTrades`、`summarizeRange`(自每日檔以使用端之日界取用) | 已完成 | R2、R9 | `api-download`(D3、D4) |
@@ -20,12 +21,12 @@
 | `opt.onTrace`(`throttle`、`attempt`、`retry`、`day`、`halt`) | 已完成 | R7 | `api-request`(Q2~Q8)、`api-download`(D3、D5、D7) |
 | 選項之檢測(wsemi 1.9.91 `getOptReader` 之 `rd.strict`、`rd.int`、`rd.status`;必須參數、口徑、來源與出口之選項給了而無效或讀取拋錯即拋,讀這類選項之入口遇非一般物件之 opt 即拋,其餘改用預設;自寫之 `readStrict`、`readInt` 已刪除) | 已完成(2026-12-01) | R8 | `unit-aggregate`(A4)、`api-request`(Q6、Q10)、`api-download`(D2、D6、D8、D9) |
 | 發布與建置(`toolg/`、`dist/` 為 Node 端 UMD) | 已完成(於套件副本驗過 `script.txt` 各列;`dist/`、`docs/` 於發布時產製) | R12 | — |
-| 變異驗證工具(`test/tools/mutants.mjs`;支援一項改多處之 `edits`) | 已完成;183項(見〈最近一次驗證〉) | R11 | 手動執行(`node test/tools/mutants.mjs --out ./tmp/mut`) |
+| 變異驗證工具(`test/tools/mutants.mjs`;支援一項改多處之 `edits`) | 已完成;186項(T28 改寫,新增 T78、V15、V16;新增與改寫者已各以 `api-download` 單檔驗為殺死,全表待下次重跑) | R11 | 手動執行(`node test/tools/mutants.mjs --out ./tmp/mut`) |
 
 ## 已知缺口與待辦
 
 - 未納入之範圍見規則帳本 R1(定時同步、當下之鏈快照、幣安、因子之計算);改用內建 `fetch` 之固定差異見 R14〈已知差異〉;供應範圍判定之已知限制見 R16.
-- 本倉庫版號 1.0.28,相依 `wsemi ^1.9.123`;版號由發布流程處理.
+- 本倉庫版號 1.0.30,相依 `wsemi ^1.9.125`;版號由發布流程處理.
 - 波動指數 `downloadVolIndex`/`saveVolIndex` 只經本機假伺服器驗過,未實連核對;`fetch` 版、`getTradesStart` 與 `outOfRange` 之行為只經本機假伺服器,未實連核對.
 
 ## 本輪(db1490,2026-12-23)
@@ -35,6 +36,7 @@
 
 ## 最近一次驗證
 
+- 2026-12-24(寫檔改用 wsemi 之原子寫入;Node 26.15.1):只跑受影響之 `api-download` 20 案全綠(D19 另單獨連跑 20 次皆綠);改前 `src` 跑現行測試紅 4 案(D4、D17、D18、D19);兩執行緒改為一前一後執行時 D19 之前提斷言轉紅;變異 T28、V16 於 `api-download` 殺死(分別為 D4、D18 與 D17);全套未重跑(現有 49 案).
 - 2026-12-23(第 1490 項;Node 26.15.1):`npm test` 46 案全綠(連跑 5 次;api 兩檔各單獨 20 次;複本非平行 1 次);變異表 183 項全殺;機械變異 267 個,殺 265、2 個等價;改前 `src` 跑現行測試紅 13 案;eslint 0、jsdoc 無 ERROR.
 - 2026-12-03(日期處理改用 wsemi 1.9.97,第 846 項;Node 24.22.1):`npm test` 36 案全綠;變異 135 項全部殺死;新舊語意對拍 0 差異(`isDayStr` 對 `isday` 之 0000~9999 年格點 462 萬字串與隨機 50 萬字串、讀取之日清單 20,727 組、存檔之日清單 3,780 組;UTC、Asia/Taipei、Pacific/Apia、America/Sao_Paulo);發布包於獨立目錄安裝後,UMD 與 `src` 兩入口 25 項檢查全過.
 - 2026-12-01(改用 wsemi 1.9.91 之 `rd.strict`、`rd.int`;Node 24.22.1):`npm test` 同式 35 案全綠,連跑 5 次與另一工作目錄(非平行)各 1 次皆綠;修前紅:舊 src + wsemi 1.9.91 紅 5 案、舊 src + wsemi 1.9.90 紅 6 案;變異 127 項全部殺死(首輪 O08 存活,為測試缺口,A4 補案後殺死);使用者視角驗收 89 格(7 入口 × 11 種 opt 形態、12 個讀取拋錯之鍵)全符;`rd.int` 與舊 `readInt` 對拍 160,552 案 0 差異.

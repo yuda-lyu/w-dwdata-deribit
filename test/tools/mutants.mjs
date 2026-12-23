@@ -96,7 +96,8 @@ let M = [
     { id: 'T38', file: 'src/trades.mjs', find: `let t = tsOfDay(day)\n`, replace: `let t = tsOfDay(day) + 1\n`, note: '各日之下載起點晚1毫秒' },
     { id: 'T39', file: 'src/trades.mjs', find: `dayOfTs(timers.now() - timeGrace)`, replace: `dayOfTs(timers.now() - (timeGrace % DAY))`, note: '寬限滿一日以上之部分被丟掉' },
     { id: 'T27', file: 'src/trades.mjs', find: `direction === 'buy' || t.direction === 'sell' ? t.direction : null`, replace: `t.direction`, note: '主動方不明者不歸null' },
-    { id: 'T28', file: 'src/trades.mjs', find: `fs.renameSync(tmp, fp)`, replace: `fs.copyFileSync(tmp, fp)`, note: '改名改為複製(暫存檔殘留)' },
+    { id: 'T28', file: 'src/trades.mjs', find: `chkFsResult(fsWriteBufferAtomic(fp, zlib.gzipSync(Buffer.from(csvOfTrades(rows), 'utf8'))), 'failed to write the trade file')`, replace: `fs.mkdirSync(path.dirname(fp), { recursive: true })\n    fs.writeFileSync(fp, zlib.gzipSync(Buffer.from(csvOfTrades(rows), 'utf8')))`, note: '日檔直接寫入目標(非原子、不重試;上層資料夾照常建立)' },
+    { id: 'T78', file: 'src/trades.mjs', find: `chkFsResult(fsWriteBufferAtomic(fp, zlib.gzipSync(Buffer.from(csvOfTrades(rows), 'utf8'))), 'failed to write the trade file')`, replace: `fsWriteBufferAtomic(fp, zlib.gzipSync(Buffer.from(csvOfTrades(rows), 'utf8')))`, note: '日檔寫入失敗不拋錯(列入saved)' },
     { id: 'T29', file: 'src/trades.mjs', find: `let dayEnd = rd.strict(`, replace: `let dayEnd = rd.status('dayEnd') === 'unreadable' ? null : rd.strict(`, note: 'dayEnd讀取拋錯改用預設(V4鍵層)' },
     { id: 'T30', file: 'src/trades.mjs', find: `let rd = getOptReader('w-dwdata-deribit saveTrades', opt)\n`, replace: `let rd = getOptReader('w-dwdata-deribit saveTrades', opt)\n    if (rd.opt !== 'object') {\n        rd = getOptReader('w-dwdata-deribit saveTrades', {})\n    }\n`, note: 'saveTrades之opt非一般物件時改用預設(V4)' },
 
@@ -186,6 +187,8 @@ let M = [
     { id: 'V08', file: 'src/volIndex.mjs', find: `end = res.continuation`, replace: `end = res.continuation - 1`, note: '續頁之迄少1毫秒' },
     { id: 'V13', file: 'src/volIndex.mjs', find: `let v = rd.strict(`, replace: `let v = rd.status('resolution') === 'unreadable' ? 3600 : rd.strict(`, note: 'resolution讀取拋錯改用預設(V4鍵層)' },
     { id: 'V14', file: 'src/volIndex.mjs', find: `let rd = getOptReader('w-dwdata-deribit downloadVolIndex', opt)\n`, replace: `let rd = getOptReader('w-dwdata-deribit downloadVolIndex', opt)\n    if (rd.opt !== 'object') {\n        rd = getOptReader('w-dwdata-deribit downloadVolIndex', {})\n    }\n`, note: 'downloadVolIndex之opt非一般物件時改用預設(V4)' },
+    { id: 'V15', file: 'src/volIndex.mjs', find: `chkFsResult(fsWriteTextAtomic(fp, text), 'failed to write the volatility index file')`, replace: `fsWriteTextAtomic(fp, text)`, note: '波動指數檔寫入失敗不拋錯(回傳成功)' },
+    { id: 'V16', file: 'src/volIndex.mjs', edits: [[`chkFsResult(fsWriteTextAtomic(fp, text), 'failed to write the volatility index file')`, `fs.mkdirSync(path.dirname(fp), { recursive: true })\n    fs.writeFileSync(fp, text)`], [`import chkFsResult from 'wsemi/src/chkFsResult.mjs'\n`, `import fs from 'fs'\nimport path from 'path'\nimport chkFsResult from 'wsemi/src/chkFsResult.mjs'\n`]], note: '波動指數檔直接寫入目標(非原子、不重試;上層資料夾照常建立)' },
 
     //WDwdataDeribit.mjs
     { id: 'W01', file: 'src/WDwdataDeribit.mjs', find: `complete: r.missingDays.length === 0`, replace: `complete: true`, note: '缺日不標不完整' },

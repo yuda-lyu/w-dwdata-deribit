@@ -107,7 +107,7 @@ console.log(s.total, s.pcr, s.atmIv)
 | `summarizeRange(fdTrades, tStart, tEnd, opt)` | 以使用端之日界取用：讀檔 → 格 → 基本量；範圍內有尚未下載之日者 `complete: false`。回 `{ complete, missingDays, n, skipped, cells, summary }` |
 | `parseInstrument(name)` | 解析選擇權合約名(如 `ETH-9JUN23-1850-P`；履約價之小數點可為 `d`)，回 `{ base, expiry, strike, type }`，不合者(含到期日不存在，如 `31FEB24`)`null` |
 | `downloadVolIndex(currency, tStart, tEnd, opt)` | 下載區間內之隱含波動指數(DVOL)：依回應之 `continuation` 往前續頁、依時刻去重、遞增排序、範圍外之點濾除。回 `[[時刻, 開, 高, 低, 收], …]` |
-| `saveVolIndex(currency, fp, tStart, tEnd, opt)` | 同上並存成單一 CSV(欄 `ts,open,high,low,close`；先寫暫存檔再改名；整檔重寫)。回 `{ n, from, to }` |
+| `saveVolIndex(currency, fp, tStart, tEnd, opt)` | 同上並存成單一 CSV(欄 `ts,open,high,low,close`；先寫暫存檔再改名，見〈Storage layout〉；整檔重寫)。回 `{ n, from, to }` |
 
 - `currency`：幣別(如 `'ETH'`、`'BTC'`)；`kind`：種類(如 `'option'`)；`tStart`、`tEnd`：毫秒時間戳(數字或數字字串)，區間語意見〈Time ranges〉；`fdTrades`：每日檔之資料夾；`dayStart`、`opt.dayEnd`：UTC 日 `'YYYY-MM-DD'`(日為單位，`opt.dayEnd` 含該日)。
 - 逐筆成交走歷史主機(`opt.hostHistory`，預設 `https://history.deribit.com`；含最近 2 小時，但只供應最近約 2 年，見〈History range〉；即時主機只有近期)，波動指數走即時主機(`opt.hostLive`，預設 `https://www.deribit.com`；歷史主機無此端點，ETH 自 2021-03-24 起)。
@@ -197,9 +197,10 @@ listEmpty()
 ```
 
 - 內容為 gzip 壓縮之 CSV，欄 `ts,id,name,dir,amount,price,iv,index,mark`(成交毫秒時間戳、成交編號、合約名、主動方 `buy`/`sell`、口數、價、隱含波動率、指數價、標記價；無值之欄為空字串)。
-- **檔存在 = 該日已完整下載**：先寫暫存檔(`<檔名>.<pid>.<序號>.tmp`)再改名；交易所供應範圍內沒有成交之日照樣寫出只有欄名之檔(該範圍內「空」是有效之回答，不標註為無數據)，早於供應範圍之日不寫檔(見〈History range〉)。要重抓某日，刪除該日之檔。
+- **檔存在 = 該日已完整下載**：先寫暫存檔再改名(見下)；交易所供應範圍內沒有成交之日照樣寫出只有欄名之檔(該範圍內「空」是有效之回答，不標註為無數據)，早於供應範圍之日不寫檔(見〈History range〉)。要重抓某日，刪除該日之檔。
 - 損毀之每日檔(欄名不符、欄數不符、時刻欄為空或非數字、無法解壓)於 `readTrades` 時拋錯，不靜默略過。
 - 波動指數為單一 CSV(欄 `ts,open,high,low,close`)，路徑由使用端指定。
+- **寫檔**：每日檔與波動指數檔皆先寫同資料夾之暫存檔(`<檔名>.<pid>-<時間>-<隨機碼>.tmp`，每次寫入各用各的，多個執行緒或行程同時寫同一檔不互相干擾)，再以改名取代目標，故讀取端不會讀到寫到一半之檔。目標檔或暫存檔被其他程式短暫開著(如防毒掃描)時，改名重試至多 3 次(同步等待合計約 0.3 秒)；仍寫不成即為〈Retry, failure and stop〉之寫入錯誤，目標維持原內容。暫存檔於失敗時清除；行程於寫入中被強制終止，或清除時該檔仍被占用者會留下 `.tmp` 檔，可直接刪除，不影響讀取。
 
 ## Retry, failure and stop
 
@@ -208,7 +209,7 @@ listEmpty()
 - **重試**：每次請求失敗時重試 `retryTimes` 次，第 i 次前等待 `timeRetry × 3^(i−1)` 毫秒(不超過 `timeRetryMax`)。重試之情形：連線錯誤(`network`)、逾時(`timeout`)、HTTP 5xx(含 503 維護 `maintenance`)、HTTP 429 或錯誤代碼 10028(流量限制 `rateLimited`，HTTP 200 而帶此代碼者亦同)、HTTP 2xx 而回應無 `result`(`invalidResponse`，如代理之 HTML 頁面)；400(`badRequest`)與其餘 4xx、3xx 不重試(轉址不跟隨)。回應之 `Retry-After` 不讀，等待只依上式。請求成功時不多送請求、不多等待。
 - **失敗物件**：重試用盡後 reject 之 `Error` 帶 `kind`、`httpStatus`、`code`(回應內之錯誤代碼，無則 `null`)、`attempts`；訊息為 `request failed: kind[…] status[…] attempts[…]`，不帶網址與參數。
 - **`saveTrades` 之失敗與停止**：請求失敗之日不寫檔，列入 `failed: [{ day, kind, httpStatus, attempts }]`。停止本次執行之後續請求(續送會白等或延長限制)：維護(503)或流量限制用盡重試；連續 `netFailTimes` 日皆為連線層失敗(`network`、`timeout`；中間有成功之日者歸零)。`halted` 為停止之原因(`'maintenance'`、`'rateLimited'`、`'network'`，未停止為 `null`)，未送之日列入 `failed`(`kind: 'notRequested'`、`attempts: 0`)。5xx 用盡、回應格式不符、單頁上限(`pagingLimit`)、早於供應範圍(`outOfRange`，非請求失敗，`attempts: 0`)之日只列入 `failed`，不停止。
-- **檔案寫入之錯誤**(磁碟已滿、無權限等)不屬請求失敗，`saveTrades` 直接 reject。
+- **檔案寫入之錯誤**(磁碟已滿、無權限等)不屬請求失敗：`saveTrades` 直接 reject(訊息 `failed to write the trade file`)，其後之日不處理，已存之日保留，下次執行再補；`saveVolIndex` 亦 reject(訊息 `failed to write the volatility index file`)。訊息固定而不帶路徑，系統錯誤碼(如 `ENOSPC`、`EPERM`)設於錯誤之 `code`，沒有 `kind`；目標之位置已是資料夾或連結者沒有 `code`。
 
 ## Throttle
 
@@ -252,6 +253,15 @@ npm test
 測試以本機假伺服器(只聽 127.0.0.1 之系統配發埠)與假時鐘進行，不連外。
 
 ## Breaking changes
+
+### 晚於 1.0.30
+
+`saveTrades`、`saveVolIndex` 之寫檔改為原子寫入並於檔案被占用時重試(見〈Storage layout〉)：
+
+- 改名時遇檔案被其他程式開著(`EPERM`、`EBUSY`、`EACCES`)，重試至多 3 次，同步等待合計約 0.3 秒(以往首次即失敗；`saveTrades` 會因此停在該日，其後之日皆不處理)。
+- 寫不成時之錯誤改為固定訊息 `failed to write the trade file`、`failed to write the volatility index file`，不帶路徑，只有 `code` 屬性(以往為系統之原始錯誤，訊息與 `path`、`dest` 屬性帶完整路徑)。以訊息或 `path` 判斷者改看 `code`。
+- 目標之位置為連結者 reject 而不寫入(以往 `saveVolIndex` 以新檔取代該連結)。
+- 暫存檔名由 `<檔名>.<pid>.<序號>.tmp`(每日檔)、`<檔名>.<pid>.tmp`(波動指數)改為 `<檔名>.<pid>-<時間>-<隨機碼>.tmp`：同一行程之多個執行緒存同一檔時不再共用暫存檔(以往其中一方得 `ENOENT`，或存下另一方之內容)。以檔名樣式清理暫存檔者須改樣式。
 
 ### 晚於 1.0.28
 

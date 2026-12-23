@@ -3,8 +3,10 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import util from 'util'
 import zlib from 'zlib'
 import { fileURLToPath } from 'url'
+import { Worker } from 'worker_threads'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WDwdataDeribit from '../src/WDwdataDeribit.mjs'
 import { normalizeTrade, fpOfDay } from '../src/trades.mjs'
@@ -182,6 +184,56 @@ describe('api-download', function() {
         walk(fd)
         return r.sort()
     }
+
+    //isWriteErr, 寫檔失敗之錯誤(R2、R10): 固定訊息, 系統錯誤碼設於code, 無kind與其他屬性, 不帶路徑
+    let isWriteErr = (msg, code) => (e) => {
+        assert.deepStrictEqual({ msg: e.message, code: e.code, keys: Object.keys(e) }, { msg, code, keys: code === undefined ? [] : ['code'] })
+        assert.ok(!util.inspect(e).includes(path.basename(path.dirname(FD))), '錯誤物件不得帶檔案路徑')
+        return true
+    }
+
+    //undos, 本檔對fs之替換, 各案結束後還原
+    let undos = []
+    afterEach(function() {
+        undos.splice(0).reverse().forEach((f) => f())
+    })
+    let replaceFs = (name, f) => {
+        let ori = fs[name]
+        fs[name] = (...args) => f((...a) => ori.apply(fs, a), ...args)
+        undos.push(() => {
+            fs[name] = ori
+        })
+    }
+
+    //occupyRename, 令符合isHit(來源, 目的)之改名於前num次呼叫時真的遇到占用: 改名當下開著來源(以不共用方式)或目的之檔, 改名失敗後即關閉; 不以時間對賭. 非Windows之改名不受開檔影響, 改拋同形之錯誤
+    //回傳codes, 各次遇到占用之錯誤碼(空字串為改名竟成功, 前提不成立)
+    let occupyRename = (isHit, holdSrc, num) => {
+        let codes = []
+        replaceFs('renameSync', (ori, a, b) => {
+            if (!isHit(a, b) || codes.length >= num) {
+                return ori(a, b)
+            }
+            if (process.platform !== 'win32') {
+                codes.push('EBUSY')
+                throw Object.assign(new Error(`EBUSY: mock, rename '${a}'`), { code: 'EBUSY' })
+            }
+            let h = holdSrc ? fs.openSync(a, fs.constants.O_RDONLY | 0x10000000) : fs.openSync(b, 'r') //0x10000000為UV_FS_O_EXLOCK
+            try {
+                ori(a, b)
+                codes.push('')
+            }
+            catch (err) {
+                codes.push(err.code)
+                throw err
+            }
+            finally {
+                fs.closeSync(h)
+            }
+        })
+        return codes
+    }
+    let isBusy = (code) => ['EPERM', 'EBUSY', 'EACCES'].includes(code)
+    let isSame = (p, q) => path.resolve(p) === path.resolve(q)
 
     it('D1 downloadTrades: 依時間分頁、同毫秒者以編號去重、區間為半開、查詢參數正確', async function() {
         let wdd = mk()
@@ -392,12 +444,12 @@ describe('api-download', function() {
         assert.deepStrictEqual(r.saved.map((x) => [x.day, x.n, x.dropped]), [['2024-03-01', 28, 1]])
         assert.deepStrictEqual(filesIn(fdTrades), ['2024/2024-03-01.csv.gz'], '不應殘留暫存檔')
 
-        //寫檔失敗(年份夾之位置為檔案, 無法建夾)⇒ 非請求之錯誤照原樣reject(不列入failed), 且不留下任何檔
+        //寫檔失敗(年份夾之位置為檔案, 無法建夾)⇒ 非請求之錯誤以固定訊息reject(無kind, 不列入failed), 且不留下任何檔
         S.junk = false
         let fd3 = fresh('D4c')
         fs.mkdirSync(fd3, { recursive: true })
         fs.writeFileSync(path.join(fd3, '2024'), 'x')
-        await assert.rejects(() => wdd.saveTrades('ETH', 'option', fd3, '2024-03-01', { dayEnd: '2024-03-01' }), (e) => typeof e.kind !== 'string')
+        await assert.rejects(() => wdd.saveTrades('ETH', 'option', fd3, '2024-03-01', { dayEnd: '2024-03-01' }), isWriteErr('failed to write the trade file', 'EEXIST'))
         assert.deepStrictEqual(filesIn(fd3), ['2024'], '寫檔失敗不應殘留暫存檔')
 
         //檔案損毀: 欄名不符、欄數不符、非gzip ⇒ 讀取即拋(訊息不帶內容與路徑)
@@ -1074,5 +1126,95 @@ describe('api-download', function() {
         let t = await p
         assert.deepStrictEqual(brief(t), [['2024-02-25', 'timeout', null, 2], ['2024-02-26', 'timeout', null, 2], ['2024-02-27', 'timeout', null, 2], ...rest.slice(2).map((day) => [day, 'notRequested', null, 0])])
         assert.ok(t.halted === 'network' && t.saved.length === 0, `逾時 ${JSON.stringify(t)}`)
+    })
+
+    it('D17 saveVolIndex: 改名時既有之檔短暫被開著即重試而成功; 持續被開著或位置為資料夾時以固定訊息reject, 既有內容不變、暫存檔不殘留', async function() {
+        let wdd = mk()
+        let fd = fresh('D17')
+        let fp = path.join(fd, 'v.csv')
+        let rowsOf = (n) => ['ts,open,high,low,close', ...DVOL.slice(0, n).map((p) => p.join(','))].join('\n') + '\n'
+        await wdd.saveVolIndex('ETH', fp, D1, D1 + 2 * H)
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), rowsOf(2))
+
+        //前2次改名遇占用, 第3次成功
+        let codes = occupyRename((a, b) => isSame(b, fp), false, 2)
+        let r = await wdd.saveVolIndex('ETH', fp, D1, D1 + 3 * H)
+        assert.ok(codes.length === 2 && codes.every(isBusy), `前提: 改名須遇到占用 ${codes}`)
+        assert.ok(r.n === 3 && fs.readFileSync(fp, 'utf8') === rowsOf(3), '應重試而寫入新內容')
+        assert.deepStrictEqual(filesIn(fd), ['v.csv'], '不應殘留暫存檔')
+
+        //持續占用: 首次加重試3次後放棄
+        undos.splice(0).forEach((f) => f())
+        let codes2 = occupyRename((a, b) => isSame(b, fp), false, Infinity)
+        await assert.rejects(() => wdd.saveVolIndex('ETH', fp, D1, D1 + 4 * H), (e) => isWriteErr('failed to write the volatility index file', codes2[codes2.length - 1])(e))
+        assert.ok(codes2.length === 4 && codes2.every(isBusy), `應重試3次 ${codes2}`)
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), rowsOf(3), '既有內容應不變')
+        assert.deepStrictEqual(filesIn(fd), ['v.csv'], '不應殘留暫存檔')
+
+        //位置為資料夾: 不寫入
+        undos.splice(0).forEach((f) => f())
+        let fdBad = path.join(fd, 'sub')
+        fs.mkdirSync(fdBad)
+        await assert.rejects(() => wdd.saveVolIndex('ETH', fdBad, D1, D1 + 2 * H), isWriteErr('failed to write the volatility index file', undefined))
+        assert.ok(fs.statSync(fdBad).isDirectory() && fs.readdirSync(fdBad).length === 0, '資料夾應原樣')
+        assert.deepStrictEqual(filesIn(fd), ['v.csv'], '不應殘留暫存檔')
+    })
+
+    it('D18 saveTrades: 暫存檔於改名時短暫被占用即重試而各日皆存; 持續被占用時以固定訊息reject而其後之日不處理, 清除暫存檔亦重試而不殘留, 下次執行補存', async function() {
+        fc.set(D1 + 3 * DAY + 12 * H)
+        let names = ['2024/2024-03-01.csv.gz', '2024/2024-03-02.csv.gz', '2024/2024-03-03.csv.gz']
+        let isDay2 = (fd) => (a, b) => isSame(b, fpOfDay(fd, '2024-03-02'))
+
+        //前2次改名遇占用, 第3次成功
+        let fd = fresh('D18a')
+        let codes = occupyRename(isDay2(fd), true, 2)
+        let r = await mk().saveTrades('ETH', 'option', fd, '2024-03-01')
+        assert.ok(codes.length === 2 && codes.every(isBusy), `前提: 改名須遇到占用 ${codes}`)
+        assert.deepStrictEqual(r.saved.map((x) => x.day), ['2024-03-01', '2024-03-02', '2024-03-03'])
+        assert.deepStrictEqual(filesIn(fd), names)
+
+        //持續占用, 且首次清除暫存檔亦遇占用
+        undos.splice(0).forEach((f) => f())
+        let fd2 = fresh('D18b')
+        let codes2 = occupyRename(isDay2(fd2), true, Infinity)
+        let numDel = 0
+        replaceFs('unlinkSync', (ori, p) => {
+            numDel++
+            if (numDel === 1) {
+                throw Object.assign(new Error(`EBUSY: mock, unlink '${p}'`), { code: 'EBUSY' })
+            }
+            return ori(p)
+        })
+        srv.requests.length = 0
+        await assert.rejects(() => mk().saveTrades('ETH', 'option', fd2, '2024-03-01'), (e) => isWriteErr('failed to write the trade file', codes2[codes2.length - 1])(e))
+        assert.ok(codes2.length === 4 && codes2.every(isBusy) && numDel === 2, `應重試3次, 清除重試1次 ${codes2} ${numDel}`)
+        assert.deepStrictEqual(filesIn(fd2), names.slice(0, 1), '不應殘留暫存檔')
+        assert.deepStrictEqual(dayQs().map((q) => dayOf(Number(q.get('start_timestamp')))).filter((d) => d === '2024-03-03'), [], '其後之日不應處理')
+
+        undos.splice(0).forEach((f) => f())
+        let r2 = await mk().saveTrades('ETH', 'option', fd2, '2024-03-01')
+        assert.ok(r2.skipped === 1 && r2.saved.length === 2, `應補存 ${JSON.stringify(r2)}`)
+        assert.deepStrictEqual(filesIn(fd2), names)
+    })
+
+    it('D19 saveVolIndex: 同一行程之兩個執行緒同時存同一檔時各用各的暫存檔, 不因對方改名而失敗(0次ENOENT), 檔案為其中一方之完整內容', async function() {
+        this.timeout(60000)
+        let fd = fresh('D19')
+        let fp = path.join(fd, 'v.csv')
+        let rounds = 20
+        let sab = new SharedArrayBuffer(4 * rounds * 2)
+        let one = (value) => new Promise((resolve, reject) => {
+            let w = new Worker(new URL('./tools/volWorker.mjs', import.meta.url), { workerData: { fp, rounds, value, sab } })
+            w.once('message', resolve)
+            w.once('error', reject)
+        })
+        let rs = await Promise.all([one(1), one(2)])
+        assert.deepStrictEqual(rs.map((x) => x.numTimeout), [0, 0], '前提: 每輪兩方皆於寫好暫存檔後、改名前真的等到對方(等不到而逾時之次數為0)')
+        assert.deepStrictEqual([...new Int32Array(sab)], Array(rounds * 2).fill(2), '前提: 每個會合點兩方各到場1次')
+        let codes = rs.flatMap((x) => x.codes)
+        assert.deepStrictEqual(codes.filter((c) => c === 'ENOENT'), [], '不應因共用暫存檔名而ENOENT')
+        assert.ok(codes.every(isBusy) && rs.some((x) => x.numOk > 0), `其餘失敗只容許占用類 ${codes}`) //兩方互搶同一目標仍可能於重試用盡時失敗, 不斷言0次失敗
+        assert.ok(rs.map((x) => x.text).includes(fs.readFileSync(fp, 'utf8')), '內容應為其中一方之完整內容')
+        assert.deepStrictEqual(filesIn(fd), ['v.csv'], '不應殘留暫存檔')
     })
 })

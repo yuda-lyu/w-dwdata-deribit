@@ -17,18 +17,18 @@
 
 - 職責:Deribit 公開行情(不需金鑰)之下載與落檔(逐筆成交每日檔、波動指數 CSV),以及由每日檔彙整之格與每日基本量(純函式,與合約名之解析綁在一起,故 `aggregateTrades`、`summarizeCells` 皆留本套件).
 - **不含**:定時同步(使用端以排程呼叫 `saveTrades`)、當下之鏈快照、幣安之選擇權資料、因子之計算與目錄、任何需金鑰之端點與下單.
-- 外部依賴只有 `wsemi`(`^1.9.97` 起,R15);不新增其他外部依賴,`dayjs` 由 `wsemi` 提供、本套件不宣告也不直接匯入.HTTP 用 Node 內建之 `fetch`(R14),不用 `axios`、`undici` 等套件.
+- 外部依賴只有 `wsemi`(`^1.9.125` 起:日期函數 R15、原子寫檔 R18);不新增其他外部依賴,`dayjs` 由 `wsemi` 提供、本套件不宣告也不直接匯入.HTTP 用 Node 內建之 `fetch`(R14),不用 `axios`、`undici` 等套件.
 - 盤點:`Grep "^import" src` 之外部套件只應有 `wsemi/src/*` 與 Node 內建(`fs`、`path`、`zlib`);`Grep "axios" src package.json toolg` 應無.
 
 ### R2 逐筆成交之存放格式(主控裁定 1)
 
 - 路徑 `<fdTrades>/<YYYY>/<YYYY-MM-DD>.csv.gz`,欄 `ts,id,name,dir,amount,price,iv,index,mark`,首列為欄名,無值之欄為空字串.
-- **檔存在 = 該日已完整下載**:先寫暫存檔(`<檔>.<pid>.<序號>.tmp`)再改名,寫入失敗時刪除暫存檔;供應範圍內(R16)沒有成交之日寫只有欄名之檔,早於供應範圍與請求失敗之日不寫檔.已有檔之日不送請求.
+- **檔存在 = 該日已完整下載**:先寫暫存檔再改名,寫入失敗時清除暫存檔(R18);供應範圍內(R16)沒有成交之日寫只有欄名之檔,早於供應範圍與請求失敗之日不寫檔.已有檔之日不送請求.
 - 只處理 `日終 + timeGrace ≤ 現在` 之日(`timeGrace` 預設 600000);`dayEnd` 超過最近一個已完整之日者以後者為準.
 - 編號或合約名含逗號、換行者無法存為 CSV,正規化時整筆丟棄並計入 `dropped`.
 - 讀取:欄名不符、欄數不符、時刻欄為空(含純空白)或非有限數字(R17)、無法解壓者拋錯,不靜默略過;半開區間 `[tStart, tEnd)`.
 - 盤點:`Grep "csv.gz|COLS" src`(只應在 `src/trades.mjs`).
-- 測試:`unit-aggregate` A2;`api-download` D3、D4.
+- 測試:`unit-aggregate` A2;`api-download` D3、D4、D18.
 
 ### R3 分頁與去重
 
@@ -54,9 +54,9 @@
 
 - 停止本次執行之後續請求:`maintenance`、`rateLimited`(用盡重試);連續 `netFailTimes`(預設 3,0 為不停止)日皆為 `network`/`timeout`(中間有成功之日歸零,其餘種類之失敗亦歸零).未送之日列入 `failed`(`kind: 'notRequested'`、`attempts: 0`).
 - 5xx 用盡、`invalidResponse`、`badRequest`、`pagingLimit`、`outOfRange`(R16)只列入 `failed`,不停止.
-- 檔案寫入之錯誤(非請求失敗,無 `kind`)直接 reject.
+- 檔案寫入之錯誤(非請求失敗,無 `kind`)直接 reject,其後之日不處理(R18).
 - 回傳 `{ days, saved: [{ day, n, dropped, pages }], skipped, failed: [{ day, kind, httpStatus, attempts }], halted }`.
-- 測試:`api-download` D3、D5.
+- 測試:`api-download` D3、D4、D5、D18.
 
 ### R6 節流
 
@@ -93,8 +93,8 @@
 ### R10 波動指數
 
 - 每次回應之 `continuation` 為下一次可直接當迄(含)之時刻,直到無 `continuation`、回應為空,或 `continuation ≥ 本次之迄`(不前進即停止,防無窮續頁);依時刻去重(重疊之頁)、遞增排序、範圍外之點濾除;區間為半開 `[tStart, tEnd)`(R13),送交易所之 `end_timestamp` 仍為 `tEnd`(交易所之迄為含,此請求形式已實連驗證;不改送 `tEnd − 1` 以免依賴未驗證之邊界行為),恰在 `tEnd` 之點於本端濾除(`p[0] < tEnd`).
-- `resolution` 預設 3600,秒數(正整數)或 `'1D'`;`saveVolIndex` 先寫暫存檔再改名,整檔重寫,範圍內無資料時為只有欄名之檔.
-- 測試:`api-download` D8(半開邊界、相鄰區間相接、`continuation` 各形)、D10;變異 V02、V03、V09~V12.
+- `resolution` 預設 3600,秒數(正整數)或 `'1D'`;`saveVolIndex` 先寫暫存檔再改名(R18),整檔重寫,範圍內無資料時為只有欄名之檔.
+- 測試:`api-download` D8(半開邊界、相鄰區間相接、`continuation` 各形)、D10、D17、D19;變異 V02、V03、V09~V12、V15、V16.
 
 ### R11 測試之配置與守則
 
@@ -161,3 +161,12 @@
 - `aggregateTrades`、`cellKeyOf`:`ts`、`amount`、`index` 須為有限數字(`Number.isFinite`,數字字串不收;`amount`、`index` 另須為正),否則無從歸格;`price`、`iv` 非正之有限數字者視同無值.
 - 查過之 wsemi 判定函數(`isnum`、`isnbr`、`ispnum`、`isint`、`iseint` 等)皆接受數字字串,無「有限之數字型別」者,故用原生 `Number.isFinite`.
 - 測試:`unit-aggregate` A7~A10、`api-download` D4;變異 T72~T76、A05~A07、A20~A25.
+
+### R18 寫檔:原子寫入、占用重試、固定訊息
+
+- 套件寫出之檔只有兩種,各一站點:每日檔(`src/trades.mjs` 之 `writeDayFile`,wsemi `fsWriteBufferAtomic`)與波動指數檔(`src/volIndex.mjs` 之 `saveVolIndex`,wsemi `fsWriteTextAtomic`);結果一律經 wsemi `chkFsResult` 轉為拋錯.不自寫暫存檔、改名與清除.
+- 暫存檔在同資料夾,名為 `<檔名>.<pid>-<時間>-<隨機碼>.tmp`,每次寫入各異:同一行程之多個執行緒(`process.pid` 相同、模組層之序號各自自 1 起)存同一檔時不共用暫存檔.只以 `pid` 或 `pid` 加序號命名者會互相改走對方之檔(得 `ENOENT`,或存下對方之內容).
+- 改名遇占用類錯誤(`EPERM`、`EBUSY`、`EACCES`)重試至多 3 次(50、100、150 毫秒,同步等待);重試用盡、磁碟已滿等 ⇒ 拋固定訊息(`failed to write the trade file`、`failed to write the volatility index file`),只帶 `code`(系統錯誤碼;位置為資料夾或連結者無),不帶路徑、無 `kind`;目標維持原內容,暫存檔清除(清除亦重試;仍被占用者留下).
+- 兩方同時寫同一檔:結果為其中一方之完整內容;互搶目標仍可能於重試用盡時失敗(占用類),不保證雙方皆成功.
+- 盤點:`Grep "fsWrite|chkFsResult\(" src`(`import` 之外只應有上列兩處);`Grep "writeFileSync|renameSync|unlinkSync|mkdirSync|\.tmp" src` 應無.
+- 測試:`api-download` D4(年份夾之位置為檔案)、D17(波動指數:短暫占用、持續占用、位置為資料夾)、D18(每日檔:短暫占用、持續占用且首次清除亦被占用、下次執行補存)、D19(兩個執行緒同時存同一檔,`test/tools/volWorker.mjs`:每輪於改名前會合並回報等不到對方之次數,先斷言該次數為 0〔到場計數在一前一後執行時亦滿,不足以證明同時〕,再斷言 0 次 `ENOENT` 而非 0 次失敗);變異 T28、T78、V15、V16(T28、V16 之直接寫入照常建立上層資料夾,只改「非原子、不重試」一項).占用以真的開著檔重現(Windows;其他平台改名不受開檔影響,改拋同形之錯誤).
