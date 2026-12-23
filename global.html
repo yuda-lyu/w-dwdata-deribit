@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WDwdataDeribit">WDwdataDeribit</a></li><li><a href="global.html#aggregateTrades">aggregateTrades</a></li><li><a href="global.html#cellKeyOf">cellKeyOf</a></li><li><a href="global.html#classifyResult">classifyResult</a></li><li><a href="global.html#downloadTrades">downloadTrades</a></li><li><a href="global.html#downloadVolIndex">downloadVolIndex</a></li><li><a href="global.html#makeClient">makeClient</a></li><li><a href="global.html#normalizeTrade">normalizeTrade</a></li><li><a href="global.html#parseInstrument">parseInstrument</a></li><li><a href="global.html#readTrades">readTrades</a></li><li><a href="global.html#saveTrades">saveTrades</a></li><li><a href="global.html#saveVolIndex">saveVolIndex</a></li><li><a href="global.html#summarizeCells">summarizeCells</a></li><li><a href="global.html#summarizeRange">summarizeRange</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WDwdataDeribit">WDwdataDeribit</a></li><li><a href="global.html#aggregateTrades">aggregateTrades</a></li><li><a href="global.html#cellKeyOf">cellKeyOf</a></li><li><a href="global.html#classifyResult">classifyResult</a></li><li><a href="global.html#downloadTrades">downloadTrades</a></li><li><a href="global.html#downloadVolIndex">downloadVolIndex</a></li><li><a href="global.html#getTradesStart">getTradesStart</a></li><li><a href="global.html#makeClient">makeClient</a></li><li><a href="global.html#normalizeTrade">normalizeTrade</a></li><li><a href="global.html#parseInstrument">parseInstrument</a></li><li><a href="global.html#readTrades">readTrades</a></li><li><a href="global.html#saveTrades">saveTrades</a></li><li><a href="global.html#saveVolIndex">saveVolIndex</a></li><li><a href="global.html#summarizeCells">summarizeCells</a></li><li><a href="global.html#summarizeRange">summarizeRange</a></li></ul>
     
 </nav>
 
@@ -206,18 +206,19 @@ async function test() {
     //wdd
     let wdd = WDwdataDeribit()
 
-    //下載ETH選擇權之逐筆成交至每日檔(UTC日, 已有檔之日不重抓)
-    let r = await wdd.saveTrades('ETH', 'option', './data/ETH/option', '2024-02-29', { dayEnd: '2024-03-01' })
+    //下載ETH選擇權之逐筆成交至每日檔(UTC日, 已有檔之日不重抓); 歷史主機只供應最近約2年, 故取近期之日
+    let day = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10) //現在之前第n日(UTC)
+    let r = await wdd.saveTrades('ETH', 'option', './data/ETH/option', day(3), { dayEnd: day(2) })
     console.log(r.saved.map((v) => [v.day, v.n]))
 
-    //以使用端之日界(台北2024-03-01 = [02-29T16:00Z, 03-01T16:00Z))取用: 讀檔 → 格 → 基本量
-    let tStart = Date.parse('2024-02-29T16:00:00Z')
+    //以使用端之日界(此例為台北時間之一日 = [前一UTC日16:00Z, 當日16:00Z))取用: 讀檔 → 格 → 基本量
+    let tStart = Date.parse(`${day(3)}T16:00:00Z`)
     let s = wdd.summarizeRange('./data/ETH/option', tStart, tStart + 86400000)
     console.log(s.complete, s.n, s.summary.pcr)
 
 }
 test()
-// => [ [ '2024-02-29', &lt;筆數> ], [ '2024-03-01', &lt;筆數> ] ]
+// => [ [ &lt;現在之前第3日>, &lt;筆數> ], [ &lt;現在之前第2日>, &lt;筆數> ] ]
 // => true &lt;入格之筆數> &lt;賣權口數比></code></pre>
 
 
@@ -348,7 +349,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>歷史成交之主機(涵蓋全部期間含最近2小時)，須為http(s)網址且不帶帳密、查詢與片段</p></td>
+            <td class="description last"><p>歷史成交之主機(含最近2小時；交易所只供應最近約2年，見getTradesStart)，須為http(s)網址且不帶帳密、查詢與片段</p></td>
         </tr>
 
     
@@ -737,7 +738,7 @@ test()
 
         
 <div class="param-desc">
-    <p>回傳物件 { downloadTrades, saveTrades, readTrades, summarizeRange, aggregateTrades, summarizeCells, parseInstrument, downloadVolIndex, saveVolIndex, stats }，stats為 { requests }(本下載器累計送出之請求數)</p>
+    <p>回傳物件 { downloadTrades, getTradesStart, saveTrades, readTrades, summarizeRange, aggregateTrades, summarizeCells, parseInstrument, downloadVolIndex, saveVolIndex, stats }，stats為 { requests }(本下載器累計送出之請求數)</p>
 </div>
 
 
@@ -780,7 +781,7 @@ test()
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="aggregate.mjs.html">aggregate.mjs</a>, <a href="aggregate.mjs.html#line86">line 86</a>
+        <a href="aggregate.mjs.html">aggregate.mjs</a>, <a href="aggregate.mjs.html#line91">line 91</a>
     </li></ul></dd>
     
 
@@ -1068,7 +1069,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>權利金之報價是否以標的幣計：true(反向合約)⇒權利金(美元) = 價 × 指數價 × 口數；false ⇒ 價 × 口數</p></td>
+            <td class="description last"><p>權利金之報價是否以標的幣計：true(反向合約)⇒權利金(美元) = 價 × 指數價 × 口數；false ⇒ 價 × 口數。price、iv非正之有限數字者視同無值(權利金以0計、不入加權)</p></td>
         </tr>
 
     
@@ -1139,14 +1140,14 @@ test()
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>一筆成交所屬之格之鍵 <code>${C|P}${B|S}|${價性級}|${日數級}</code>(C買權、P賣權；B主動買、S主動賣)。
-無從歸格者回null：合約名不合、指數價或口數非正、已過到期、主動方不明；'std'另須有正之隱含波動率。
+無從歸格者回null：合約名不合、ts非有限數字、指數價或口數非正之有限數字(數字字串不收)、已過到期、主動方不明；'std'另須有正之有限數字之隱含波動率。
 口徑選項(moneyness、minDte)決定格之歸屬，給了而無效或讀取拋錯即拋(訊息為'invalid opt.&lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值)；opt非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)即拋'invalid opt: must be a readable object'。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="aggregate.mjs.html">aggregate.mjs</a>, <a href="aggregate.mjs.html#line69">line 69</a>
+        <a href="aggregate.mjs.html">aggregate.mjs</a>, <a href="aggregate.mjs.html#line74">line 74</a>
     </li></ul></dd>
     
 
@@ -1616,7 +1617,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
 
     
 
-    <h4 class="name" id="downloadTrades"><span class="type-signature type-signature-async">(async) </span>downloadTrades<span class="signature">(client, host, currency, kind, tStart, tEnd, opt<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
+    <h4 class="name" id="downloadTrades"><span class="type-signature type-signature-async">(async) </span>downloadTrades<span class="signature">(client, host, currency, kind, tStart, tEnd, opt<span class="signature-attributes">opt</span>, getStart<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
 
     
 
@@ -1626,13 +1627,14 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>下載[tStart, tEnd)(毫秒)內某幣別、某種類之全部成交：依時刻遞增分頁，下一頁自本頁最後之時刻起(含)並以成交編號去重；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於opt.count)即無從以時刻續頁，拋錯。</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>下載[tStart, tEnd)(毫秒)內某幣別、某種類之全部成交：依時刻遞增分頁，下一頁自本頁最後之時刻起(含)並以成交編號去重；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於opt.count)即無從以時刻續頁，拋錯。
+來源只供應最近之一段期間，更早之時刻回空而非錯誤：第1頁之首筆成交不在tStart所屬之UTC日(含整頁為空)者，續頁之前以getTradesStart查1次，tStart早於供應範圍(最早成交所在UTC日之起點晚於tStart，或來源無任何成交)即reject(kind為'outOfRange'、httpStatus與code為null、attempts為0)，不回不完整之資料。首筆即在tStart當日者不多送請求。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line118">line 118</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line173">line 173</a>
     </li></ul></dd>
     
 
@@ -1773,7 +1775,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
                 </td>
             
 
-            <td class="description last"><p>例如'https://history.deribit.com'(歷史主機涵蓋全部期間含當日；即時主機只有近期)</p></td>
+            <td class="description last"><p>例如'https://history.deribit.com'(歷史主機含當日，但只供應最近之一段期間，見getTradesStart；即時主機只有近期)</p></td>
         </tr>
 
     
@@ -2028,6 +2030,46 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
 </table>
 
             </td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>getStart</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>內部用：回傳來源現存最早成交之時刻之Promise函數(saveTrades以它共用其查詢結果)，未給則各自以getTradesStart查</p></td>
         </tr>
 
     
@@ -2487,6 +2529,236 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
         
 <div class="param-desc">
     <p>resolve回傳 <a href="%E6%99%82%E5%88%BB%E9%81%9E%E5%A2%9E%E3%80%81%E4%B8%8D%E9%87%8D%E8%A4%87">[時刻毫秒, 開, 高, 低, 收], …</a></p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">Promise</span>
+
+
+
+    </dd>
+</dl>
+
+    
+
+
+
+        
+            
+
+    
+
+    <h4 class="name" id="getTradesStart"><span class="type-signature type-signature-async">(async) </span>getTradesStart<span class="signature">(client, host, currency, kind)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
+
+    
+
+
+
+
+<dl class="details">
+    
+    <dt class="tag-description">Description:</dt>
+    <dd class="tag-description"><ul class="dummy"><li><p>查詢來源現存之最早一筆成交之時刻(送1次請求)。歷史主機只供應最近之一段期間，更早之時刻查詢時回空(不是錯誤)，故「回空」只在該時刻之後才代表沒有成交。</p></li></ul></dd>
+    
+
+    
+    <dt class="tag-source">Source:</dt>
+    <dd class="tag-source"><ul class="dummy"><li>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line143">line 143</a>
+    </li></ul></dd>
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+    <h5 class="h5-parameters">Parameters:</h5>
+    
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>client</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Object</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>makeClient之回傳</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>host</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>歷史主機</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>currency</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>幣別，例如'ETH'、'BTC'</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>kind</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+
+            
+
+            <td class="description last"><p>種類，例如'option'</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>resolve回傳最早一筆成交之毫秒時間戳，來源無任何成交者為null；回應格式不符者reject(kind為'invalidResponse')</p>
 </div>
 
 
@@ -2979,7 +3251,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line37">line 37</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line45">line 45</a>
     </li></ul></dd>
     
 
@@ -3134,13 +3406,13 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>解析選擇權之合約名(例'ETH-9JUN23-1850-P'；履約價之小數點可為'd'，例'XRP_USDC-27DEC24-0d5-C')。</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>解析選擇權之合約名(例'ETH-9JUN23-1850-P'；履約價之小數點可為'd'，例'XRP_USDC-27DEC24-0d5-C')。到期日非真實存在之日(如31FEB24、0JAN24)者為null。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line18">line 18</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line20">line 20</a>
     </li></ul></dd>
     
 
@@ -3296,13 +3568,13 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>讀[tStart, tEnd)(毫秒)內之成交(自每日檔；可跨日，供使用端以自己之日界取用)。
-範圍內尚無檔之UTC日列入missingDays(0筆之日有檔，不算缺)；每日檔損毀(欄名不符、欄數不符、無法解壓)者拋錯。</p></li></ul></dd>
+範圍內尚無檔之UTC日(含早於來源供應範圍而未寫檔者)列入missingDays(0筆之日有檔，不算缺)；每日檔損毀(欄名不符、欄數不符、時刻欄為空或非數字、無法解壓)者拋錯。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line311">line 311</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line395">line 395</a>
     </li></ul></dd>
     
 
@@ -3503,7 +3775,8 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>逐日(UTC日)下載並存檔；已有檔之日不重抓(不送請求)；只處理已結束且過了寬限之日(日終 + opt.timeGrace不晚於現在)。
-請求失敗之日不寫檔(下次執行再抓，不標註為無數據；依時間查成交時「空」是有效之回答，0筆之日照樣寫出只有欄名之檔)。
+請求失敗之日不寫檔(下次執行再抓，不標註為無數據)。
+回空之日：來源現存最早之成交早於該日起點者，「空」是有效之回答，寫出只有欄名之檔；該日早於來源之供應範圍(來源回空而非錯誤)或該日即最早成交所在之日而回空(兩者矛盾)者不寫檔，列入failed(kind為'outOfRange'、httpStatus為null、attempts為0)，其後同樣早於供應範圍之日不再送請求。只在遇到回空之日時多送查詢(每次執行至多成功查1次；查詢失敗者該日照其失敗種類列入，下一個回空之日再查)。
 停止本次執行之後續請求：交易所維護(503)或流量限制用盡重試；連續opt.netFailTimes日皆為連線層失敗(連線錯誤、逾時)；未送之日列入failed(kind為'notRequested')。
 某日之同一毫秒筆數不小於opt.count而無從分頁者(kind為'pagingLimit')列入failed，不停止本次執行。
 必須參數無效時reject(先於任何連網與寫檔)，訊息為'invalid &lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值；opt非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)時reject 'invalid opt: must be a readable object'(因含決定下載範圍之opt.dayEnd)。</p></li></ul></dd>
@@ -3512,7 +3785,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line210">line 210</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line275">line 275</a>
     </li></ul></dd>
     
 
@@ -4487,13 +4760,13 @@ total總口數；pcr賣權口數比；pcrPrem賣權權利金比；netCall、netP
 bullFlow(買權淨買 − 賣權淨買)÷總口數，bullFlowPrem其權利金版；skew價外賣權(價性第1、2級)− 價外買權(第6、7級)之隱含波動率(日數級3 ~ 5)；
 atmIv價平(價性第3 ~ 5級；日數級3 ~ 5)之隱含波動率；term短(日數級1、2)− 長(5、6)之價平隱含波動率；
 shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上之占比；otmPutShare賣權價性第2級以下之占比。
-隱含波動率為各格以口數加權之平均(只計有隱含波動率之口數)。cells須為aggregateTrades回傳之cells形式，格式不符即拋。</p></li></ul></dd>
+隱含波動率為各格以口數加權之平均(只計有隱含波動率之口數)。cells須為aggregateTrades回傳之cells形式(一般物件，原型為Object.prototype或null；可為空物件)，格式不符(含Map、Date、類別實例等)即拋。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="aggregate.mjs.html">aggregate.mjs</a>, <a href="aggregate.mjs.html#line142">line 142</a>
+        <a href="aggregate.mjs.html">aggregate.mjs</a>, <a href="aggregate.mjs.html#line147">line 147</a>
     </li></ul></dd>
     
 
@@ -4651,7 +4924,7 @@ shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDwdataDeribit.mjs.html">WDwdataDeribit.mjs</a>, <a href="WDwdataDeribit.mjs.html#line63">line 63</a>
+        <a href="WDwdataDeribit.mjs.html">WDwdataDeribit.mjs</a>, <a href="WDwdataDeribit.mjs.html#line64">line 64</a>
     </li></ul></dd>
     
 
@@ -4936,7 +5209,7 @@ shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 20 2026 17:11:06 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 09:44:41 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
