@@ -1,4 +1,5 @@
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { fail, toNum, isPosNum } from './opts.mjs'
 import { parseInstrument } from './trades.mjs'
 
@@ -40,13 +41,17 @@ let readCfg = (opt) => {
 }
 
 
-//keyWith, 以已檢測之口徑決定一筆成交所屬之格之鍵, 無從歸格者回null
+//isPos, 正之有限數字(只收數字型別: 數字字串會使口數之累加成為字串串接); price、iv非此者視同無值
+let isPos = (v) => Number.isFinite(v) && v > 0
+
+
+//keyWith, 以已檢測之口徑決定一筆成交所屬之格之鍵, 無從歸格者回null; ts、amount、index須為有限數字(amount、index另須為正)
 let keyWith = (t, cfg) => {
     if (!t || typeof t !== 'object') {
         return null
     }
     let ins = parseInstrument(t.name)
-    if (!ins || !(t.index > 0) || !(t.amount > 0) || !(ins.strike > 0) || (t.dir !== 'buy' && t.dir !== 'sell')) {
+    if (!ins || !Number.isFinite(t.ts) || !isPos(t.index) || !isPos(t.amount) || !(ins.strike > 0) || (t.dir !== 'buy' && t.dir !== 'sell')) {
         return null
     }
     let dte = (ins.expiry - t.ts) / DAY
@@ -56,7 +61,7 @@ let keyWith = (t, cfg) => {
     let m = Math.log(ins.strike / t.index)
     let edges = M_EDGES_PCT
     if (cfg.moneyness === 'std') {
-        if (!(t.iv > 0)) {
+        if (!isPos(t.iv)) {
             return null
         }
         m = m / ((t.iv / 100) * Math.sqrt(Math.max(dte, cfg.minDte) / 365))
@@ -68,7 +73,7 @@ let keyWith = (t, cfg) => {
 
 /**
  * 一筆成交所屬之格之鍵 `${C|P}${B|S}|${價性級}|${日數級}`(C買權、P賣權；B主動買、S主動賣)。
- * 無從歸格者回null：合約名不合、指數價或口數非正、已過到期、主動方不明；'std'另須有正之隱含波動率。
+ * 無從歸格者回null：合約名不合、ts非有限數字、指數價或口數非正之有限數字(數字字串不收)、已過到期、主動方不明；'std'另須有正之有限數字之隱含波動率。
  * 口徑選項(moneyness、minDte)決定格之歸屬，給了而無效或讀取拋錯即拋(訊息為'invalid opt.<名稱>: must be <種類>'，不帶輸入值)；opt非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)即拋'invalid opt: must be a readable object'。
  *
  * @function cellKeyOf
@@ -91,7 +96,7 @@ let cellKeyOf = (t, opt = {}) => {
  * @param {Object} [opt={}] - 設定參數，口徑選項給了而無效或讀取拋錯即拋，opt非一般物件即拋(見cellKeyOf)
  * @param {String} [opt.moneyness='pct'] - 價性之口徑，見cellKeyOf
  * @param {Number} [opt.minDte=1/24] - 'std'之距到期日數下限，見cellKeyOf
- * @param {Boolean} [opt.priceInCoin=true] - 權利金之報價是否以標的幣計：true(反向合約)⇒權利金(美元) = 價 × 指數價 × 口數；false ⇒ 價 × 口數
+ * @param {Boolean} [opt.priceInCoin=true] - 權利金之報價是否以標的幣計：true(反向合約)⇒權利金(美元) = 價 × 指數價 × 口數；false ⇒ 價 × 口數。price、iv非正之有限數字者視同無值(權利金以0計、不入加權)
  * @returns {Object} 回傳物件 { n(入格之筆數), skipped(無從歸格者之筆數), cells: { 鍵: [口數, 權利金, Σ iv × 口數, 有iv之口數, 筆數] } }
  */
 let aggregateTrades = (trades, opt = {}) => {
@@ -110,8 +115,8 @@ let aggregateTrades = (trades, opt = {}) => {
         }
         let c = cells[key] || (cells[key] = [0, 0, 0, 0, 0])
         c[0] += t.amount
-        c[1] += (t.price > 0 ? t.price : 0) * (cfg.priceInCoin ? t.index : 1) * t.amount
-        if (t.iv > 0) {
+        c[1] += (isPos(t.price) ? t.price : 0) * (cfg.priceInCoin ? t.index : 1) * t.amount
+        if (isPos(t.iv)) {
             c[2] += t.iv * t.amount
             c[3] += t.amount
         }
@@ -145,15 +150,15 @@ let cellSum = (cells, pick) => {
  * bullFlow(買權淨買 − 賣權淨買)÷總口數，bullFlowPrem其權利金版；skew價外賣權(價性第1、2級)− 價外買權(第6、7級)之隱含波動率(日數級3 ~ 5)；
  * atmIv價平(價性第3 ~ 5級；日數級3 ~ 5)之隱含波動率；term短(日數級1、2)− 長(5、6)之價平隱含波動率；
  * shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上之占比；otmPutShare賣權價性第2級以下之占比。
- * 隱含波動率為各格以口數加權之平均(只計有隱含波動率之口數)。cells須為aggregateTrades回傳之cells形式，格式不符即拋。
+ * 隱含波動率為各格以口數加權之平均(只計有隱含波動率之口數)。cells須為aggregateTrades回傳之cells形式(一般物件，原型為Object.prototype或null；可為空物件)，格式不符(含Map、Date、類別實例等)即拋。
  *
  * @function summarizeCells
  * @param {Object} cells - aggregateTrades回傳之cells
  * @returns {Object} 回傳物件 { total, pcr, pcrPrem, netCall, netPut, bullFlow, bullFlowPrem, skew, atmIv, term, shortShare, otmCallShare, otmPutShare }，分母為0者為NaN
  */
 let summarizeCells = (cells) => {
-    //cells可為空物件(無成交), 故不用iseobj
-    if (!cells || typeof cells !== 'object' || Array.isArray(cells)) {
+    //只收一般物件: Map、Date、類別實例等無自有鍵, 逐鍵檢查一項都不做而得total 0; 可為空物件(無成交), 故不用iseobj
+    if (!isPlainObj(cells)) {
         fail('cells', 'an object of cells')
     }
     for (let key of Object.keys(cells)) {

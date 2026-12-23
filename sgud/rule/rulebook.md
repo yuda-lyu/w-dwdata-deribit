@@ -6,8 +6,8 @@
 
 ## 軸
 
-- **端點與主機**:逐筆成交 `get_last_trades_by_currency_and_time`(歷史主機,涵蓋全部期間含最近2小時;即時主機只有近期)、隱含波動指數 `get_volatility_index_data`(只在即時主機,歷史主機回400).
-- **請求結果之種類(kind)**:`ok`、`invalidResponse`、`rateLimited`、`maintenance`、`badRequest`、`httpError`、`timeout`、`network`;逐日存檔另有 `pagingLimit`(同毫秒筆數達單頁上限)與 `notRequested`(停止後未送).
+- **端點與主機**:逐筆成交 `get_last_trades_by_currency_and_time`(歷史主機,含最近2小時,但公開查詢只供應最近約2年,更早回 200 與空清單而非錯誤〔R16〕;即時主機只有近期)、隱含波動指數 `get_volatility_index_data`(只在即時主機,歷史主機回400).
+- **請求結果之種類(kind)**:`ok`、`invalidResponse`、`rateLimited`、`maintenance`、`badRequest`、`httpError`、`timeout`、`network`;逐日存檔另有 `pagingLimit`(同毫秒筆數達單頁上限)與 `notRequested`(停止後未送);`outOfRange`(時刻早於供應範圍,非某次請求之結果:`httpStatus`、`code` 為 `null`、`attempts` 為 0;`downloadTrades` reject、`saveTrades` 列入 `failed`,R16).
 - **日**:一律 UTC 日(`YYYY-MM-DD`);使用端之日界(任意時區)只在讀取與彙整時以毫秒起訖給.
 - **選項之處置**:必須參數(位置參數)無效即拋/reject;決定資料口徑、下載來源與範圍之選項給了而無效或讀取拋錯即拋,讀這類選項之入口遇非一般物件之 opt 即拋;已移除之 `opt.proxy` 給了或讀取拋錯即拋(R14);其餘執行參數給了而無效或讀取拋錯改用預設(依 dspec〈輸入參數之檢測機制〉,R8).
 
@@ -23,10 +23,10 @@
 ### R2 逐筆成交之存放格式(主控裁定 1)
 
 - 路徑 `<fdTrades>/<YYYY>/<YYYY-MM-DD>.csv.gz`,欄 `ts,id,name,dir,amount,price,iv,index,mark`,首列為欄名,無值之欄為空字串.
-- **檔存在 = 該日已完整下載**:先寫暫存檔(`<檔>.<pid>.<序號>.tmp`)再改名,寫入失敗時刪除暫存檔;0 筆之日寫只有欄名之檔;請求失敗之日不寫檔.已有檔之日不送請求.
+- **檔存在 = 該日已完整下載**:先寫暫存檔(`<檔>.<pid>.<序號>.tmp`)再改名,寫入失敗時刪除暫存檔;供應範圍內(R16)沒有成交之日寫只有欄名之檔,早於供應範圍與請求失敗之日不寫檔.已有檔之日不送請求.
 - 只處理 `日終 + timeGrace ≤ 現在` 之日(`timeGrace` 預設 600000);`dayEnd` 超過最近一個已完整之日者以後者為準.
 - 編號或合約名含逗號、換行者無法存為 CSV,正規化時整筆丟棄並計入 `dropped`.
-- 讀取:欄名不符、欄數不符、時刻非數字、無法解壓者拋錯,不靜默略過;半開區間 `[tStart, tEnd)`.
+- 讀取:欄名不符、欄數不符、時刻欄為空(含純空白)或非有限數字(R17)、無法解壓者拋錯,不靜默略過;半開區間 `[tStart, tEnd)`.
 - 盤點:`Grep "csv.gz|COLS" src`(只應在 `src/trades.mjs`).
 - 測試:`unit-aggregate` A2;`api-download` D3、D4.
 
@@ -53,7 +53,7 @@
 ### R5 `saveTrades` 之失敗與停止
 
 - 停止本次執行之後續請求:`maintenance`、`rateLimited`(用盡重試);連續 `netFailTimes`(預設 3,0 為不停止)日皆為 `network`/`timeout`(中間有成功之日歸零,其餘種類之失敗亦歸零).未送之日列入 `failed`(`kind: 'notRequested'`、`attempts: 0`).
-- 5xx 用盡、`invalidResponse`、`badRequest`、`pagingLimit` 只列入 `failed`,不停止.
+- 5xx 用盡、`invalidResponse`、`badRequest`、`pagingLimit`、`outOfRange`(R16)只列入 `failed`,不停止.
 - 檔案寫入之錯誤(非請求失敗,無 `kind`)直接 reject.
 - 回傳 `{ days, saved: [{ day, n, dropped, pages }], skipped, failed: [{ day, kind, httpStatus, attempts }], halted }`.
 - 測試:`api-download` D3、D5.
@@ -86,8 +86,8 @@
 ### R9 彙整(純函式)
 
 - 格之鍵 `${C|P}${B|S}|${價性級}|${日數級}`,值 `[口數, 權利金, Σ iv × 口數, 有 iv 之口數, 筆數]`;界之表 `M_EDGES_PCT`、`M_EDGES_STD`、`D_EDGES`(恰在界上歸較高之級);到期日 08:00 UTC,到期當刻入格、其後不入格.
-- 無從歸格者(含非物件)計入 `skipped`;`'std'` 須有正之 iv;`priceInCoin` 決定權利金乘不乘指數價;價非正者權利金以 0 計.
-- `summarizeCells`:分母為 0 者 `NaN`(含分子非 0 之不一致格);格之格式不符即拋.
+- 無從歸格者(含非物件、不存在之到期日)計入 `skipped`;`'std'` 須有正之 iv;`priceInCoin` 決定權利金乘不乘指數價;價非正者權利金以 0 計;欄值之型別規則見 R17.
+- `summarizeCells`:分母為 0 者 `NaN`(含分子非 0 之不一致格);格之格式不符即拋;`cells` 只收一般物件(R17).
 - 手算值為斷言依據(`unit-aggregate` A3、A5、A6),變異見下.
 
 ### R10 波動指數
@@ -139,5 +139,25 @@
 - 已知差異(不修):系統時鐘使 `now − timeGrace` 超出年份 9999 時,`dayOfTs` 非 4 位數年份、`addDay` 回 `''`,`saveTrades` 視為沒有已完整之日(`days: 0`、不送請求);原毫秒算法此時仍會下載指定 `dayEnd` 內之日、未指定 `dayEnd` 則拋 `invalid tEnd`.實際環境不可達,不另加分支(D11 釘住).
 - 日清單由 `getTimeBetween` 一次建出:10 年(3,653 日)約 3 ms;一萬年之極端範圍約數秒、約 280 MiB(逐日產生之舊寫法不需預先配置),不另處理.
 - 維持自寫者與理由:`dayOfTs`(毫秒轉 UTC 日)與 `tsOfDay`(UTC 日之起點毫秒)——wsemi 無毫秒與日字串互轉之函數;`parseInstrument` 之到期日(`DDMONYY` 之月名,`Date.UTC`);`DAY`(一個 UTC 日之毫秒長度,`downloadTrades` 之迄與距到期日數,屬時間長度而非曆法);`saveVolIndex` 回傳之 ISO 時刻字串.
-- 盤點:`Grep "Date\.|new Date|toISOString|getUTC|setUTC" src` 只應有:`timers.mjs` 之 `Date.now`、`trades.mjs` 之 `Date.UTC`(到期日)、`dayOfTs`、`tsOfDay`、`volIndex.mjs` 之 `toISOString`,以及 `WDwdataDeribit.mjs` JSDoc 範例;`Grep "from 'dayjs|isDayStr" src test package.json` 應無.
+- 盤點:`Grep "Date\.|new Date|toISOString|getUTC|setUTC" src` 只應有:`timers.mjs` 之 `Date.now`、`trades.mjs` 之 `Date.UTC`(到期日;其上一行說明溢位之註解)、`dayOfTs`、`tsOfDay`、`volIndex.mjs` 之 `toISOString`,以及 `WDwdataDeribit.mjs` JSDoc 範例;`Grep "from 'dayjs|isDayStr" src test package.json` 應無.
 - 測試:`api-download` D11(跨月跨年、閏年與世紀年、起訖相同、起晚於迄、寬限跨年界、年份 0000~0099、時間戳兩端與超界、非真實存在之日)、D6;`unit-aggregate` A2;變異 T08、T09、T18、T26、T31~T39.
+
+### R16 交易所供應範圍(Gitea #395,使用端需求:回空之日曾被存成「完整、0 筆」)
+
+- **事實(2026-12-22 實連歷史主機)**:公開查詢只供應最近約 2 年(官方公告:日後停止供應);早於供應範圍回 200、`trades: []`、`has_more: false`,不是錯誤.抽查 ETH、BTC、USDC、USDT 之 `option`、`future`、`spot`、`option_combo`、`future_combo` 共 10 種組合,現存最早成交皆在 2024-11-21 UTC(00:00:00.708 ~ 00:33:10),前一日回空 ⇒ 界在 UTC 日界,界線當日之首筆成交晚於 00:00.波動指數走即時主機,不受此限.
+- **單一判定**(`src/trades.mjs` 之 `isBeforeServed`):`start`=來源現存最早成交之時刻(`getTradesStart`),`ts` 早於供應範圍 ⇔ `start` 為 `null`,或 `start` 所屬 UTC 日之起點晚於 `ts`.`downloadTrades`、`saveTrades` 共用,不各寫.
+- **`getTradesStart(currency, kind)`**:`start_timestamp: 0`、`count: 1`、遞增;回毫秒時間戳(數字,`iseint` 之 `use: 'timestamp'`)或 `null`;回應格式不符 reject `kind: 'invalidResponse'`.
+- **`downloadTrades`**:第 1 頁之首筆有效成交不在 `tStart` 所屬 UTC 日(含整頁無有效成交)才查 1 次,於續頁之前;早於供應範圍 reject `outOfRange`(固定訊息,不帶輸入值,指明 `getTradesStart`).首筆即在起點當日者不多送請求.
+- **`saveTrades`**:只於回空之日查;每次執行至多**成功**查 1 次(查詢失敗者該日照其失敗種類列入 `failed`,下一個回空之日再查);查詢結果與該次之 `downloadTrades` 共用(內部參數 `getStart`,不對同一事查兩次);早於供應範圍之日不寫檔、列 `outOfRange`,其後同類之日不送請求;範圍內確實無成交之日寫 0 筆檔;`halted` 之後為 `notRequested`;回空之日而 `start` 在同日(矛盾)⇒ `outOfRange`.
+- **已知限制**:界線改為非 UTC 日界時,界線當日可能只取得部分而存成完整;查得之 `start` 於一次執行內沿用,執行期間界線越過某日者該日仍可能寫 0 筆.舊版已寫下之不實 0 筆檔由使用端依 README〈History range〉處理(套件不自動刪檔);最早成交晚於界線之幣別與種類,其最早成交之前、仍在供應範圍內之日亦列 `outOfRange`(分不出「尚未有成交」與「已不供應」,從嚴).
+- 盤點:`Grep "isBeforeServed|outOfRange\(\)|getStart|startOfSource" src`(只應在 `src/trades.mjs`:定義各 1,`isBeforeServed` 呼叫 2 處〔`downloadTrades`、`saveTrades`〕,`outOfRange()` 拋出 2 處).
+- 測試:`api-download` D1、D12~D16;變異 T40~T71、W09.
+
+### R17 欄值之型別與形狀(第 1490 項併修:靜默得錯值四處)
+
+- `tradesOfCsv`:時刻欄為空、純空白、非有限數字 ⇒ 拋 `invalid trade file: unexpected row`(`isnum` 併 `Number.isFinite`;`Number('')` 為 0 會得 `ts: 0` 而其後被區間濾掉).
+- `parseInstrument`:到期日不存在(`31FEB24`、`0JAN24`)⇒ `null`(wsemi `isday`;`Date.UTC` 會溢位成另一日).
+- `summarizeCells`:只收一般物件(wsemi `isPlainObj`;可為空物件),`Map`、`Date`、類別實例、自訂原型 ⇒ 拋 `invalid cells`(其無自有鍵,逐鍵檢查一項都不做而得 `total: 0`).
+- `aggregateTrades`、`cellKeyOf`:`ts`、`amount`、`index` 須為有限數字(`Number.isFinite`,數字字串不收;`amount`、`index` 另須為正),否則無從歸格;`price`、`iv` 非正之有限數字者視同無值.
+- 查過之 wsemi 判定函數(`isnum`、`isnbr`、`ispnum`、`isint`、`iseint` 等)皆接受數字字串,無「有限之數字型別」者,故用原生 `Number.isFinite`.
+- 測試:`unit-aggregate` A7~A10、`api-download` D4;變異 T72~T76、A05~A07、A20~A25.

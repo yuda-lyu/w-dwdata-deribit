@@ -12,7 +12,7 @@ A download tool for Deribit public market data (no API key needed): per-day file
 Deribit公開行情之下載、落檔與選擇權成交彙整工具
 
 ## 何時用 / 不適用
-- 適用:把 Deribit 之選擇權逐筆成交依 UTC 日下載存檔,已有檔之日不重抓(`saveTrades`、`readTrades`).
+- 適用:把 Deribit 之選擇權逐筆成交依 UTC 日下載存檔,已有檔之日不重抓(`saveTrades`、`readTrades`);交易所只供應最近約 2 年,見〈History range〉.
 - 適用:把逐筆成交彙整為格(買賣權、主動買賣、價性、距到期日數)與每日基本量,如賣權口數比、偏斜、價平隱含波動率,日界可自訂(`aggregateTrades`、`summarizeCells`、`summarizeRange`).
 - 適用:下載隱含波動指數(DVOL),或存成單一 CSV(`downloadVolIndex`、`saveVolIndex`).
 - 不適用:需金鑰之端點與下單.
@@ -45,12 +45,13 @@ async function test() {
     //wdd
     let wdd = WDwdataDeribit()
 
-    //下載ETH選擇權之逐筆成交至每日檔(UTC日, 已有檔之日不重抓)
-    let r = await wdd.saveTrades('ETH', 'option', './data/ETH/option', '2024-02-29', { dayEnd: '2024-03-01' })
+    //下載ETH選擇權之逐筆成交至每日檔(UTC日, 已有檔之日不重抓); 歷史主機只供應最近約2年, 故取近期之日(見〈History range〉)
+    let day = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10) //現在之前第n日(UTC)
+    let r = await wdd.saveTrades('ETH', 'option', './data/ETH/option', day(3), { dayEnd: day(2) })
     console.log(r.saved.map((v) => [v.day, v.n]))
 
-    //以使用端之日界取用(此例為台北2024-03-01 = [02-29T16:00Z, 03-01T16:00Z)): 讀檔 → 格 → 每日基本量
-    let tStart = Date.parse('2024-02-29T16:00:00Z')
+    //以使用端之日界取用(此例為台北時間之一日 = [前一UTC日16:00Z, 當日16:00Z)): 讀檔 → 格 → 每日基本量
+    let tStart = Date.parse(`${day(3)}T16:00:00Z`)
     let s = wdd.summarizeRange('./data/ETH/option', tStart, tStart + 86400000)
     console.log(s.complete, s.n, s.summary.pcr)
 
@@ -85,9 +86,10 @@ let s = wdd.summarizeCells(g.cells)
 console.log(s.total, s.pcr, s.atmIv)
 // => 4 0.75 67.5
 
-//下載至每日檔, 再以台北日界取用(需連網):
-//await wdd.saveTrades('ETH', 'option', './data/ETH/option', '2024-02-29', { dayEnd: '2024-03-01' })
-//let r = wdd.summarizeRange('./data/ETH/option', Date.parse('2024-02-29T16:00:00Z'), Date.parse('2024-03-01T16:00:00Z'))
+//下載至每日檔, 再以台北日界取用(需連網; 歷史主機只供應最近約2年, 見〈History range〉):
+//let day = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10) //現在之前第n日(UTC)
+//await wdd.saveTrades('ETH', 'option', './data/ETH/option', day(3), { dayEnd: day(2) })
+//let r = wdd.summarizeRange('./data/ETH/option', Date.parse(`${day(3)}T16:00:00Z`), Date.parse(`${day(2)}T16:00:00Z`))
 ```
 
 ## Functions
@@ -96,19 +98,59 @@ console.log(s.total, s.pcr, s.atmIv)
 
 | 函式 | 作用 |
 |---|---|
-| `downloadTrades(currency, kind, tStart, tEnd, opt)` | 下載區間內之全部成交：依時刻遞增分頁，下一頁自本頁末筆之時刻起(含)並以 `trade_id` 去重；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於 `opt.count`)即無從以時刻續頁，拋錯(`kind: 'pagingLimit'`)。回 `{ trades, pages }` |
-| `saveTrades(currency, kind, fdTrades, dayStart, opt)` | 逐 UTC 日下載並存檔；已有檔之日不重抓(不送請求)；只處理日終 + `opt.timeGrace`(預設 10 分鐘)不晚於現在之日。回 `{ days, saved, skipped, failed, halted }` |
+| `downloadTrades(currency, kind, tStart, tEnd, opt)` | 下載區間內之全部成交：依時刻遞增分頁，下一頁自本頁末筆之時刻起(含)並以 `trade_id` 去重；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於 `opt.count`)即無從以時刻續頁，拋錯(`kind: 'pagingLimit'`)。`tStart` 早於交易所供應範圍者拋錯(`kind: 'outOfRange'`)，見〈History range〉。回 `{ trades, pages }` |
+| `getTradesStart(currency, kind)` | 查詢交易所現存之最早一筆成交之毫秒時間戳(送 1 次請求)；沒有任何成交回 `null`。見〈History range〉 |
+| `saveTrades(currency, kind, fdTrades, dayStart, opt)` | 逐 UTC 日下載並存檔；已有檔之日不重抓(不送請求)；只處理日終 + `opt.timeGrace`(預設 10 分鐘)不晚於現在之日；早於交易所供應範圍之日不寫檔，列入 `failed`。回 `{ days, saved, skipped, failed, halted }` |
 | `readTrades(fdTrades, tStart, tEnd)` | 自每日檔讀區間內之成交(可跨日)，另回尚無檔之 UTC 日 `missingDays`。回 `{ trades, missingDays }` |
 | `aggregateTrades(trades, opt)` | 逐筆 → 格(買賣權 × 主動買賣 × 價性 9 級 × 距到期日數 8 級)。回 `{ n, skipped, cells }` |
-| `summarizeCells(cells)` | 格 → 每日基本量 13 個(見下)；分母為 0 者為 `NaN` |
+| `summarizeCells(cells)` | 格 → 每日基本量 13 個(見下)；分母為 0 者為 `NaN`；`cells` 須為一般物件(可為空物件) |
 | `summarizeRange(fdTrades, tStart, tEnd, opt)` | 以使用端之日界取用：讀檔 → 格 → 基本量；範圍內有尚未下載之日者 `complete: false`。回 `{ complete, missingDays, n, skipped, cells, summary }` |
-| `parseInstrument(name)` | 解析選擇權合約名(如 `ETH-9JUN23-1850-P`；履約價之小數點可為 `d`)，回 `{ base, expiry, strike, type }`，不合者 `null` |
+| `parseInstrument(name)` | 解析選擇權合約名(如 `ETH-9JUN23-1850-P`；履約價之小數點可為 `d`)，回 `{ base, expiry, strike, type }`，不合者(含到期日不存在，如 `31FEB24`)`null` |
 | `downloadVolIndex(currency, tStart, tEnd, opt)` | 下載區間內之隱含波動指數(DVOL)：依回應之 `continuation` 往前續頁、依時刻去重、遞增排序、範圍外之點濾除。回 `[[時刻, 開, 高, 低, 收], …]` |
 | `saveVolIndex(currency, fp, tStart, tEnd, opt)` | 同上並存成單一 CSV(欄 `ts,open,high,low,close`；先寫暫存檔再改名；整檔重寫)。回 `{ n, from, to }` |
 
 - `currency`：幣別(如 `'ETH'`、`'BTC'`)；`kind`：種類(如 `'option'`)；`tStart`、`tEnd`：毫秒時間戳(數字或數字字串)，區間語意見〈Time ranges〉；`fdTrades`：每日檔之資料夾；`dayStart`、`opt.dayEnd`：UTC 日 `'YYYY-MM-DD'`(日為單位，`opt.dayEnd` 含該日)。
-- 逐筆成交走歷史主機(`opt.hostHistory`，預設 `https://history.deribit.com`；涵蓋全部期間，含最近 2 小時；即時主機只有近期)，波動指數走即時主機(`opt.hostLive`，預設 `https://www.deribit.com`；歷史主機無此端點，ETH 自 2021-03-24 起)。
+- 逐筆成交走歷史主機(`opt.hostHistory`，預設 `https://history.deribit.com`；含最近 2 小時，但只供應最近約 2 年，見〈History range〉；即時主機只有近期)，波動指數走即時主機(`opt.hostLive`，預設 `https://www.deribit.com`；歷史主機無此端點，ETH 自 2021-03-24 起)。
 - 並行呼叫同一下載器之 `saveTrades`(例如對不同日期範圍)共用同一個節流，總請求速率不變。
+
+### History range
+
+歷史主機之公開查詢**只供應最近約 2 年之成交**(交易所公告；日後將停止公開供應，未給日期)。更早之時刻查詢時回 HTTP 200 與空清單，**不是錯誤**，故「回空」本身分不出「該時段沒有成交」與「交易所已不供應」。波動指數走即時主機，2021-06 起之資料仍供應，不受此限。
+
+- **判定以 UTC 日為單位**：供應範圍自「現存最早一筆成交所在之 UTC 日」起。依據(2026-12-22 實測)：抽查 ETH、BTC、USDC、USDT 之 `option`、`future`、`spot`、`option_combo`、`future_combo` 共 10 種組合，現存最早成交皆在 2024-11-21 UTC(最早之組合 00:00:00.708，最晚 00:33:10)，前一日回空；即供應之界在 UTC 日界，而界線當日之首筆成交因商品冷熱而晚於 00:00。**限制**：若交易所日後改以非 UTC 日界移出資料，界線當日可能只取得部分成交而仍存成完整之每日檔。
+- `getTradesStart(currency, kind)` 回現存最早一筆成交之毫秒時間戳(沒有任何成交回 `null`；回應格式不符 reject，`kind: 'invalidResponse'`)。界線會隨時間移動，使用時即時查詢，不寫死日期。
+- `saveTrades`：遇回空之日才查詢最早成交，每次執行至多成功查 1 次(查詢失敗者該日照其失敗種類列入 `failed`，下一個回空之日再查)。早於供應範圍之日**不寫檔**，列入 `failed`(`kind: 'outOfRange'`、`httpStatus: null`、`attempts: 0`)，其後同樣早於供應範圍之日不再送請求；供應範圍內確實沒有成交之日照樣寫出 0 筆檔。回空之日恰為最早成交所在之日者(兩者矛盾，例如兩次查詢之間該日被移出)亦列 `outOfRange`。查得之值於該次執行內沿用，執行期間界線越過某日者，該日仍可能寫成 0 筆檔。
+- 最早成交晚於界線之幣別與種類(如界線之後才上市者)：其最早成交之前、實際仍在供應範圍內之日，亦列 `outOfRange` 而不寫 0 筆檔(自回應分不出「尚未有成交」與「已不供應」，從嚴不寫)。
+- `downloadTrades`：第 1 頁之首筆成交不在 `tStart` 所屬之 UTC 日(含整頁為空)時，續頁之前查詢 1 次；`tStart` 早於供應範圍者 reject(`kind: 'outOfRange'`、`httpStatus: null`、`code: null`、`attempts: 0`)，不回不完整之資料，請先以 `getTradesStart` 取得可用之起點。首筆即在起點當日者(流動性高之商品之常態)不多送請求。
+- `readTrades`、`summarizeRange`：沒有每日檔之日(含因早於供應範圍而未寫者)列入 `missingDays`，`complete: false`。
+- 交易所不再供應後無法重抓，需要保存者請定期執行 `saveTrades` 並保留每日檔。
+
+**晚於 1.0.28 之前寫下的不實 0 筆檔**：舊版把早於供應範圍之日存成只有欄名之檔。以 `getTradesStart` 之日為界，列出更早而 0 筆之檔，確認後刪除(刪除後該日列為 `missingDays`，但無法重抓)：
+
+```alias
+import fs from 'fs'
+import WDwdataDeribit from 'w-dwdata-deribit'
+
+async function listEmpty() {
+    let wdd = WDwdataDeribit()
+    let fd = './data/ETH/option'
+    let start = await wdd.getTradesStart('ETH', 'option')
+    if (start === null) return //來源沒有任何成交, 無從以日期為界
+    let first = new Date(start).toISOString().slice(0, 10) //最早成交所在之UTC日
+    for (let y of fs.readdirSync(fd)) {
+        if (!/^\d{4}$/.test(y)) continue
+        for (let f of fs.readdirSync(`${fd}/${y}`)) {
+            let day = f.slice(0, 10)
+            if (!/^\d{4}-\d{2}-\d{2}\.csv\.gz$/.test(f) || day >= first) continue
+            let t = Date.parse(day)
+            if (wdd.readTrades(fd, t, t + 86400000).trades.length === 0) console.log(`${fd}/${y}/${f}`)
+        }
+    }
+}
+listEmpty()
+```
+
+以日期為界分不出「下載當時仍在供應範圍內、確實沒有成交」之 0 筆檔(只可能出現於成交稀少之商品)，刪除前請自行判斷。
 
 ### Time ranges
 
@@ -155,8 +197,8 @@ console.log(s.total, s.pcr, s.atmIv)
 ```
 
 - 內容為 gzip 壓縮之 CSV，欄 `ts,id,name,dir,amount,price,iv,index,mark`(成交毫秒時間戳、成交編號、合約名、主動方 `buy`/`sell`、口數、價、隱含波動率、指數價、標記價；無值之欄為空字串)。
-- **檔存在 = 該日已完整下載**：先寫暫存檔(`<檔名>.<pid>.<序號>.tmp`)再改名；0 筆之日照樣寫出只有欄名之檔(依時刻查成交時「空」是有效之回答，不標註為無數據)。要重抓某日，刪除該日之檔。
-- 損毀之每日檔(欄名不符、欄數不符、無法解壓)於 `readTrades` 時拋錯，不靜默略過。
+- **檔存在 = 該日已完整下載**：先寫暫存檔(`<檔名>.<pid>.<序號>.tmp`)再改名；交易所供應範圍內沒有成交之日照樣寫出只有欄名之檔(該範圍內「空」是有效之回答，不標註為無數據)，早於供應範圍之日不寫檔(見〈History range〉)。要重抓某日，刪除該日之檔。
+- 損毀之每日檔(欄名不符、欄數不符、時刻欄為空或非數字、無法解壓)於 `readTrades` 時拋錯，不靜默略過。
 - 波動指數為單一 CSV(欄 `ts,open,high,low,close`)，路徑由使用端指定。
 
 ## Retry, failure and stop
@@ -165,7 +207,7 @@ console.log(s.total, s.pcr, s.atmIv)
 
 - **重試**：每次請求失敗時重試 `retryTimes` 次，第 i 次前等待 `timeRetry × 3^(i−1)` 毫秒(不超過 `timeRetryMax`)。重試之情形：連線錯誤(`network`)、逾時(`timeout`)、HTTP 5xx(含 503 維護 `maintenance`)、HTTP 429 或錯誤代碼 10028(流量限制 `rateLimited`，HTTP 200 而帶此代碼者亦同)、HTTP 2xx 而回應無 `result`(`invalidResponse`，如代理之 HTML 頁面)；400(`badRequest`)與其餘 4xx、3xx 不重試(轉址不跟隨)。回應之 `Retry-After` 不讀，等待只依上式。請求成功時不多送請求、不多等待。
 - **失敗物件**：重試用盡後 reject 之 `Error` 帶 `kind`、`httpStatus`、`code`(回應內之錯誤代碼，無則 `null`)、`attempts`；訊息為 `request failed: kind[…] status[…] attempts[…]`，不帶網址與參數。
-- **`saveTrades` 之失敗與停止**：請求失敗之日不寫檔，列入 `failed: [{ day, kind, httpStatus, attempts }]`。停止本次執行之後續請求(續送會白等或延長限制)：維護(503)或流量限制用盡重試；連續 `netFailTimes` 日皆為連線層失敗(`network`、`timeout`；中間有成功之日者歸零)。`halted` 為停止之原因(`'maintenance'`、`'rateLimited'`、`'network'`，未停止為 `null`)，未送之日列入 `failed`(`kind: 'notRequested'`、`attempts: 0`)。5xx 用盡、回應格式不符、單頁上限(`pagingLimit`)之日只列入 `failed`，不停止。
+- **`saveTrades` 之失敗與停止**：請求失敗之日不寫檔，列入 `failed: [{ day, kind, httpStatus, attempts }]`。停止本次執行之後續請求(續送會白等或延長限制)：維護(503)或流量限制用盡重試；連續 `netFailTimes` 日皆為連線層失敗(`network`、`timeout`；中間有成功之日者歸零)。`halted` 為停止之原因(`'maintenance'`、`'rateLimited'`、`'network'`，未停止為 `null`)，未送之日列入 `failed`(`kind: 'notRequested'`、`attempts: 0`)。5xx 用盡、回應格式不符、單頁上限(`pagingLimit`)、早於供應範圍(`outOfRange`，非請求失敗，`attempts: 0`)之日只列入 `failed`，不停止。
 - **檔案寫入之錯誤**(磁碟已滿、無權限等)不屬請求失敗，`saveTrades` 直接 reject。
 
 ## Throttle
@@ -186,7 +228,7 @@ console.log(s.total, s.pcr, s.atmIv)
 
 ## Cells and daily summary quantities
 
-`aggregateTrades` 之格之鍵為 `${C|P}${B|S}|${價性級}|${日數級}`(C 買權、P 賣權；B 主動買、S 主動賣)，值為 `[口數, 權利金, Σ(隱含波動率 × 口數), 有隱含波動率之口數, 筆數]`。無從歸格者(合約名不合、指數價或口數非正、已過到期、主動方不明；`'std'` 另須有正之隱含波動率)計入 `skipped`。
+`aggregateTrades` 之格之鍵為 `${C|P}${B|S}|${價性級}|${日數級}`(C 買權、P 賣權；B 主動買、S 主動賣)，值為 `[口數, 權利金, Σ(隱含波動率 × 口數), 有隱含波動率之口數, 筆數]`。無從歸格者(合約名不合、`ts` 非有限數字、指數價或口數非正之有限數字、已過到期、主動方不明；`'std'` 另須有正之有限數字之隱含波動率)計入 `skipped`。`ts`、`amount`、`index` 只收數字型別(數字字串不收)；`price`、`iv` 非正之有限數字者視同無值。
 
 - 價性級(`'pct'`，ln(履約價 ÷ 指數價))：`< −20%`、`−20 ~ −10%`、`−10 ~ −5%`、`−5 ~ −2%`、`±2%` 內、`2 ~ 5%`、`5 ~ 10%`、`10 ~ 20%`、`≥ 20%`(級 0 ~ 8，恰在界上歸較高之級)；`'std'` 之界為 `−2、−1、−0.5、−0.2、0.2、0.5、1、2`。
 - 日數級(距到期日數)：`< 1`、`1 ~ 3`、`3 ~ 7`、`7 ~ 14`、`14 ~ 30`、`30 ~ 60`、`60 ~ 120`、`≥ 120`(級 0 ~ 7)；到期日為 08:00 UTC。
@@ -210,6 +252,19 @@ npm test
 測試以本機假伺服器(只聽 127.0.0.1 之系統配發埠)與假時鐘進行，不連外。
 
 ## Breaking changes
+
+### 晚於 1.0.28
+
+早於交易所供應範圍之時刻不再當作「沒有成交」，另修四處靜默得到錯值者：
+
+- `saveTrades`：早於供應範圍之日(含沒有任何成交之幣別與種類，以及最早成交所在之日卻回空)不再寫 0 筆檔，改列 `failed`(`kind: 'outOfRange'`、`httpStatus: null`、`attempts: 0`)；遇回空之日多送查詢(每次執行至多成功查 1 次)。舊版已寫下之不實 0 筆檔不會自動處理，見〈History range〉。
+- `downloadTrades`：`tStart` 早於供應範圍者 reject `outOfRange`(以往回空清單，或只回供應範圍內之部分資料)；沒有任何成交之幣別與種類亦然。第 1 頁之首筆成交不在 `tStart` 當日(含整頁為空)時多送 1 次查詢。
+- `parseInstrument`：到期日不存在者(如 `31FEB24`、`0JAN24`)回 `null`(以往溢位成另一日)，`aggregateTrades` 計入 `skipped`。
+- `readTrades`、`summarizeRange`：時刻欄為空或純空白之列拋 `invalid trade file: unexpected row`(以往讀成 `ts: 0` 而被區間濾掉)。
+- `summarizeCells`：只收一般物件；`Map`、`Date`、類別實例與自訂原型之物件拋 `invalid cells`(以往得 `total: 0`)。
+- `aggregateTrades`：`ts`、`amount`、`index` 須為有限數字，否則計入 `skipped`(以往數字字串之 `amount` 使口數變為字串串接，`Date` 物件之 `ts` 亦不再接受)；`price`、`iv` 非正之有限數字者視同無值(數字字串以往照算，現不計)。
+
+### 晚於 1.0.6
 
 自 1.0.6 之後之版本起，HTTP 請求由 `axios` 改為 Node.js 內建之 `fetch`，不再相依 `axios`(於 Node.js 24 驗證)。
 

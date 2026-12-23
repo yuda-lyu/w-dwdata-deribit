@@ -1,7 +1,7 @@
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import { readHost, rejectProxy } from './opts.mjs'
 import { makeClient } from './request.mjs'
-import { parseInstrument, downloadTrades, saveTrades, readTrades } from './trades.mjs'
+import { parseInstrument, downloadTrades, getTradesStart, saveTrades, readTrades } from './trades.mjs'
 import { aggregateTrades, summarizeCells } from './aggregate.mjs'
 import { downloadVolIndex, saveVolIndex } from './volIndex.mjs'
 
@@ -18,7 +18,7 @@ import { downloadVolIndex, saveVolIndex } from './volIndex.mjs'
  *
  * @function WDwdataDeribit
  * @param {Object} [opt={}] - 設定參數
- * @param {String} [opt.hostHistory='https://history.deribit.com'] - 歷史成交之主機(涵蓋全部期間含最近2小時)，須為http(s)網址且不帶帳密、查詢與片段
+ * @param {String} [opt.hostHistory='https://history.deribit.com'] - 歷史成交之主機(含最近2小時；交易所只供應最近約2年，見getTradesStart)，須為http(s)網址且不帶帳密、查詢與片段
  * @param {String} [opt.hostLive='https://www.deribit.com'] - 波動指數之主機(歷史主機無此端點)，限制同hostHistory
  * @param {Integer} [opt.minGapMs=220] - 相鄰兩次請求之起始最小間隔毫秒數(非負整數，上限2147483647)
  * @param {Integer} [opt.retryTimes=3] - 請求失敗後之重試次數(非負整數)，0代表不重試
@@ -28,7 +28,7 @@ import { downloadVolIndex, saveVolIndex } from './volIndex.mjs'
  * @param {Function} [opt.onTrace] - 觀察回調(同步、凍結之事件、拋錯與回傳之rejection皆忽略)，事件：{ type: 'throttle', wait }(節流而等待)、{ type: 'attempt', attempt, kind, httpStatus }(每次請求後)、{ type: 'retry', attempt, wait, kind }(重試前之等待)、{ type: 'day', day, state, n, kind }(saveTrades處理完一日，state為'skipped'、'saved'、'failed'、'notRequested')、{ type: 'halt', day, reason }(saveTrades停止本次執行之後續請求)
  * @param {Boolean} [opt.debug=false] - 是否於非預期之選項改用預設時輸出警告
  * @param {Function} [opt.funLog] - 警告之輸出函數，未給則為console.warn
- * @returns {Object} 回傳物件 { downloadTrades, saveTrades, readTrades, summarizeRange, aggregateTrades, summarizeCells, parseInstrument, downloadVolIndex, saveVolIndex, stats }，stats為 { requests }(本下載器累計送出之請求數)
+ * @returns {Object} 回傳物件 { downloadTrades, getTradesStart, saveTrades, readTrades, summarizeRange, aggregateTrades, summarizeCells, parseInstrument, downloadVolIndex, saveVolIndex, stats }，stats為 { requests }(本下載器累計送出之請求數)
  * @example
  *
  * import WDwdataDeribit from 'w-dwdata-deribit'
@@ -38,18 +38,19 @@ import { downloadVolIndex, saveVolIndex } from './volIndex.mjs'
  *     //wdd
  *     let wdd = WDwdataDeribit()
  *
- *     //下載ETH選擇權之逐筆成交至每日檔(UTC日, 已有檔之日不重抓)
- *     let r = await wdd.saveTrades('ETH', 'option', './data/ETH/option', '2024-02-29', { dayEnd: '2024-03-01' })
+ *     //下載ETH選擇權之逐筆成交至每日檔(UTC日, 已有檔之日不重抓); 歷史主機只供應最近約2年, 故取近期之日
+ *     let day = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10) //現在之前第n日(UTC)
+ *     let r = await wdd.saveTrades('ETH', 'option', './data/ETH/option', day(3), { dayEnd: day(2) })
  *     console.log(r.saved.map((v) => [v.day, v.n]))
  *
- *     //以使用端之日界(台北2024-03-01 = [02-29T16:00Z, 03-01T16:00Z))取用: 讀檔 → 格 → 基本量
- *     let tStart = Date.parse('2024-02-29T16:00:00Z')
+ *     //以使用端之日界(此例為台北時間之一日 = [前一UTC日16:00Z, 當日16:00Z))取用: 讀檔 → 格 → 基本量
+ *     let tStart = Date.parse(`${day(3)}T16:00:00Z`)
  *     let s = wdd.summarizeRange('./data/ETH/option', tStart, tStart + 86400000)
  *     console.log(s.complete, s.n, s.summary.pcr)
  *
  * }
  * test()
- * // => [ [ '2024-02-29', <筆數> ], [ '2024-03-01', <筆數> ] ]
+ * // => [ [ <現在之前第3日>, <筆數> ], [ <現在之前第2日>, <筆數> ] ]
  * // => true <入格之筆數> <賣權口數比>
  *
  */
@@ -78,6 +79,7 @@ let WDwdataDeribit = (opt = {}) => {
 
     return {
         downloadTrades: (currency, kind, tStart, tEnd, opt) => downloadTrades(client, hostHistory, currency, kind, tStart, tEnd, opt),
+        getTradesStart: (currency, kind) => getTradesStart(client, hostHistory, currency, kind),
         saveTrades: (currency, kind, fdTrades, dayStart, opt) => saveTrades(client, hostHistory, currency, kind, fdTrades, dayStart, opt),
         readTrades,
         summarizeRange,

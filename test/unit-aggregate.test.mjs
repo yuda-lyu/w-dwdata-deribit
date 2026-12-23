@@ -1,5 +1,6 @@
 //w-dwdata-deribit: 合約名之解析、成交之正規化與CSV、價性與日數之分級、格之彙整、基本量; 資料為手造(各值相異)
 import assert from 'assert'
+import vm from 'vm'
 import { parseInstrument, normalizeTrade, csvOfTrades, tradesOfCsv, fpOfDay, dayOfTs, tsOfDay } from '../src/trades.mjs'
 import { M_EDGES_PCT, M_EDGES_STD, D_EDGES, binOf, cellKeyOf, aggregateTrades, cellSum, summarizeCells } from '../src/aggregate.mjs'
 import { toNum, needTs } from '../src/opts.mjs'
@@ -226,5 +227,93 @@ describe('unit-aggregate', function() {
         assert.throws(() => summarizeCells({ 'XX|1|1': [1, 2, 3, 4, 5] }), /invalid cells/)
         assert.throws(() => summarizeCells({ 'CB|4|4': [5, 10, 'x', 0, 1] }), /invalid cells/)
         assert.throws(() => summarizeCells({ 'CB|4|4': [5, 10] }), /invalid cells/)
+    })
+
+    it('A7 tradesOfCsv: 時刻欄為空或非有限數字者為檔案損毀(不得以0計而在其後被區間濾掉)', function() {
+        let head = 'ts,id,name,dir,amount,price,iv,index,mark\n'
+        let row = (t) => `${head}${t},ETH-1,ETH-9JUN23-1850-P,buy,1,2,3,4,5\n`
+        for (let t of ['', ' ', '  ', 'NaN', 'Infinity', '-Infinity', 'null', 'abc']) {
+            assert.throws(() => tradesOfCsv(row(t)), (e) => e.message === 'invalid trade file: unexpected row', `時刻欄「${t}」應拋`)
+        }
+
+        //有限之數字照舊(含0、負數、以空白包圍、指數寫法)
+        for (let [t, want] of [['0', 0], ['-1', -1], [' 7 ', 7], ['1e3', 1000], [String(ts), ts]]) {
+            assert.strictEqual(tradesOfCsv(row(t))[0].ts, want, `時刻欄「${t}」`)
+        }
+
+        //其他欄之空字串仍為null(只有時刻欄為必填)
+        assert.deepStrictEqual(tradesOfCsv(`${head}1,ETH-1,ETH-9JUN23-1850-P,,,,,,\n`)[0], { ts: 1, id: 'ETH-1', name: 'ETH-9JUN23-1850-P', dir: null, amount: null, price: null, iv: null, index: null, mark: null })
+    })
+
+    it('A8 parseInstrument: 不存在之到期日回null(不溢位成另一日); 閏年與月末照常', function() {
+        for (let n of ['31FEB24', '30FEB24', '29FEB23', '29FEB25', '31APR24', '31JUN24', '32JAN24', '0JAN24', '00JAN24', '31SEP24', '31NOV24']) {
+            assert.strictEqual(parseInstrument(`ETH-${n}-2000-C`), null, `${n}應為null`)
+        }
+        for (let [n, y, m, d] of [['29FEB24', 2024, 1, 29], ['29FEB00', 2000, 1, 29], ['28FEB23', 2023, 1, 28], ['31JAN24', 2024, 0, 31], ['30APR24', 2024, 3, 30], ['31DEC99', 2099, 11, 31], ['1JAN00', 2000, 0, 1], ['01JAN25', 2025, 0, 1]]) {
+            assert.strictEqual(parseInstrument(`ETH-${n}-2000-C`).expiry, Date.UTC(y, m, d, 8), `${n}之到期日`)
+        }
+
+        //不存在之日之成交不入格
+        let g = aggregateTrades([mk('ETH-31FEB24-2000-C', 'buy', 1, 0.01, 60)])
+        assert.ok(g.n === 0 && g.skipped === 1, `不存在之日應略過 ${JSON.stringify(g)}`)
+    })
+
+    it('A9 summarizeCells: 只收一般物件(含空物件); Map、Date、類別實例、函數、自訂原型之物件等即拋', function() {
+        class Cells {
+            constructor() {
+                this['CB|4|4'] = [5, 10, 0, 0, 1]
+            }
+        }
+        class NoKeys {}
+        let bad = [new Map([['CB|4|4', [5, 10, 0, 0, 1]]]), new Set(), new Date(0), new Cells(), new NoKeys(), Object.create({ 'CB|4|4': [5, 10, 0, 0, 1] }), () => {}, 'CB', 5, true, undefined, [], null]
+        for (let i = 0; i < bad.length; i++) {
+            assert.throws(() => summarizeCells(bad[i]), (e) => e.message === 'invalid cells: must be an object of cells', `第${i}種應拒`)
+        }
+
+        //一般物件照舊: 空物件、無原型之物件、他realm之物件、aggregateTrades之cells
+        assert.strictEqual(summarizeCells({}).total, 0)
+        let np = Object.create(null)
+        np['CB|4|4'] = [5, 10, 0, 0, 1]
+        assert.strictEqual(summarizeCells(np).total, 5)
+        assert.strictEqual(summarizeCells(vm.runInNewContext('({ "CB|4|4": [5, 10, 0, 0, 1] })')).total, 5)
+        assert.strictEqual(summarizeCells(aggregateTrades([mk('ETH-9JUN23-1800-P', 'sell', 3, 0.01, 60)]).cells).total, 3)
+    })
+
+    it('A10 cellKeyOf、aggregateTrades: ts、amount、index須為有限數字(數字字串不收, 不得使口數變字串串接); price、iv非有限正數者視同無值', function() {
+        let base = mk('ETH-9JUN23-1800-P', 'sell', 2, 0.01, 60)
+        let dflt = [undefined, null, NaN, Infinity, -Infinity, '2', '', true, [2]]
+        for (let k of ['ts', 'amount', 'index']) {
+            for (let v of [...dflt, k === 'ts' ? String(ts) : '2000']) {
+                let t = { ...base, [k]: v }
+                assert.strictEqual(cellKeyOf(t), null, `${k}為${String(v)}應無從歸格`)
+                let g = aggregateTrades([t, base])
+                assert.ok(g.n === 1 && g.skipped === 1 && g.cells['PS|1|3'][0] === 2 && typeof g.cells['PS|1|3'][0] === 'number', `${k}為${String(v)}之彙整 ${JSON.stringify(g)}`)
+            }
+        }
+        assert.ok(cellKeyOf({ ...base, amount: 0 }) === null && cellKeyOf({ ...base, amount: -1 }) === null && cellKeyOf({ ...base, index: 0 }) === null, '非正者應無從歸格')
+
+        //price: 非有限正數者權利金以0計(口數與筆數仍計)
+        for (let v of [...dflt, '0.01', 0, -1]) {
+            let c = aggregateTrades([{ ...base, price: v }]).cells['PS|1|3']
+            assert.ok(c[0] === 2 && c[1] === 0 && c[4] === 1, `price為${String(v)}之權利金 ${c}`)
+        }
+
+        //iv: 非有限正數者不入加權; std口徑下無從歸格
+        for (let v of [...dflt, '60', 0, -5]) {
+            let c = aggregateTrades([{ ...base, iv: v }]).cells['PS|1|3']
+            assert.ok(c[0] === 2 && c[2] === 0 && c[3] === 0, `iv為${String(v)}之加權 ${c}`)
+            assert.strictEqual(cellKeyOf({ ...base, iv: v }, { moneyness: 'std' }), null, `std口徑iv為${String(v)}`)
+        }
+
+        //有效值照舊
+        let ok = aggregateTrades([base]).cells['PS|1|3']
+        assert.ok(ok[0] === 2 && near(ok[1], 0.01 * 2000 * 2) && near(ok[2], 120) && ok[3] === 2, `有效值 ${ok}`)
+    })
+
+    it('A11 cellKeyOf: 履約價須為正(0者無從歸格), 小於1之履約價(0d5)照歸格', function() {
+        assert.strictEqual(cellKeyOf(mk('ETH-9JUN23-0-P', 'sell', 2, 0.01, 60)), null)
+        assert.strictEqual(cellKeyOf(mk('ETH-9JUN23-0d5-P', 'sell', 2, 0.01, 60)), 'PS|0|3')
+        assert.strictEqual(cellKeyOf(mk('ETH-9JUN23-1-P', 'sell', 2, 0.01, 60)), 'PS|0|3')
+        assert.strictEqual(aggregateTrades([mk('ETH-9JUN23-0-C', 'buy', 2, 0.01, 60)]).skipped, 1)
     })
 })

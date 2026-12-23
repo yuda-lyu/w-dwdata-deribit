@@ -418,8 +418,9 @@ describe('api-request', function() {
             //undefined、null、未給: 照常(直連目標)
             let goods = [{ minGapMs: 0, hostHistory: srv.host, proxy: undefined }, { minGapMs: 0, hostHistory: srv.host, proxy: null }, { minGapMs: 0, hostHistory: srv.host }]
             for (let o of goods) {
-                S.plan.push((req, res) => sendJson(res, 200, { jsonrpc: '2.0', result: { trades: [], has_more: false } }))
-                assert.deepStrictEqual(await WDwdataDeribit(o).downloadTrades('ETH', 'option', 1000, 2000), { trades: [], pages: 1 })
+                //首筆成交在tStart當日, 不另查最早之成交(本案驗代理之給法, 只送1個請求)
+                S.plan.push((req, res) => sendJson(res, 200, { jsonrpc: '2.0', result: { trades: [{ timestamp: 1500, trade_id: 'q10' }], has_more: false } }))
+                assert.deepStrictEqual(await WDwdataDeribit(o).downloadTrades('ETH', 'option', 1000, 2000), { trades: [{ timestamp: 1500, trade_id: 'q10' }], pages: 1 })
             }
             assert.ok(srv.requests.length === goods.length && seen.length === 0, '未給proxy應直連')
         }
@@ -454,10 +455,11 @@ describe('api-request', function() {
 
     it('Q12 查詢字串與標頭: 逐字同1.0.6(: $ , 與 ! ( ) * ~ 不編碼, 空白為+, 其餘編碼); undefined與null之參數不帶; Accept為application/json', async function() {
         let wdd = WDwdataDeribit({ minGapMs: 0, hostHistory: srv.host, hostLive: srv.host })
-        let T = () => S.plan.push((req, res) => sendJson(res, 200, { jsonrpc: '2.0', result: { trades: [], has_more: false } }))
-        let V = () => S.plan.push((req, res) => sendJson(res, 200, { jsonrpc: '2.0', result: { data: [], continuation: null } }))
         let a = Date.UTC(2024, 2, 1)
         let b = a + 86400000
+        //成交回應含起點當日之1筆(回空之首頁會另查最早之成交, 本案只驗各請求之網址)
+        let T = () => S.plan.push((req, res) => sendJson(res, 200, { jsonrpc: '2.0', result: { trades: [{ timestamp: a, trade_id: 'q12' }], has_more: false } }))
+        let V = () => S.plan.push((req, res) => sendJson(res, 200, { jsonrpc: '2.0', result: { data: [], continuation: null } }))
 
         //各入口之合法請求: 整個路徑與查詢字串
         T()

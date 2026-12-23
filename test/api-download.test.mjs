@@ -42,6 +42,9 @@ let TRADES = []
     TRADES.sort((p, q) => p.timestamp - q.timestamp || p.trade_seq - q.trade_seq)
 }
 
+//來源現存之最早一筆成交(02-20): 預設供應, 使03-01以前回空之日為「確實沒有成交」; S.early為false時來源之供應範圍自03-01起(首筆03-01 00:10)
+let EARLY = { ...TRADES[0], trade_seq: 0, trade_id: 'ETH-900', timestamp: D1 - 10 * DAY + 5 * H }
+
 //波動指數: 每小時一點, 自03-01起200點
 let DVOL = Array.from({ length: 200 }, (_, k) => [D1 + k * H, 60 + Math.sin(k * 0.3) * 4, 66 + (k % 5), 55 - (k % 3), 61 + Math.cos(k * 0.2) * 3])
 
@@ -54,10 +57,13 @@ describe('api-download', function() {
     let fc = null
     let S = null
     let resetS = () => {
-        S = { failPlan: [], badDays: new Set(), netDays: new Set(), limitDays: new Set(), errDays: new Set(), shapeDays: new Set(), junk: false, maxPts: 50, extra: false, overlap: false, stuck: false, contExact: false }
+        S = { early: true, startPlan: null, dayPlan: null, emptyDays: new Set(), fill: false, failPlan: [], badDays: new Set(), netDays: new Set(), limitDays: new Set(), errDays: new Set(), shapeDays: new Set(), junk: false, maxPts: 50, extra: false, overlap: false, stuck: false, contExact: false }
     }
     let dayOf = (ms) => new Date(ms).toISOString().slice(0, 10)
     let tradeQs = () => srv.requests.filter((r) => r.url.includes('get_last_trades')).map((r) => new URL(r.url, 'http://127.0.0.1').searchParams)
+    let isStartQ = (q) => q.get('start_timestamp') === '0' && q.get('count') === '1' //查最早成交之請求(getTradesStart)
+    let startQs = () => tradeQs().filter(isStartQ)
+    let dayQs = () => tradeQs().filter((q) => !isStartQ(q))
 
     before(async function() {
         restoreProxy = withNoProxy()
@@ -75,6 +81,18 @@ describe('api-download', function() {
             if (u.pathname === '/api/v2/public/get_last_trades_by_currency_and_time') {
                 if (q.get('kind') === 'bad') {
                     return send(400, { jsonrpc: '2.0', error: { code: -32602, message: 'Invalid params' } })
+                }
+                if (S.startPlan && isStartQ(q) && S.startPlan(req, res, send) !== 'normal') {
+                    return null
+                }
+                if (S.dayPlan && !isStartQ(q) && S.dayPlan(req, res, send, a) !== 'normal') {
+                    return null
+                }
+                if (!isStartQ(q) && S.emptyDays.has(dayOf(a))) {
+                    return send(200, { jsonrpc: '2.0', result: { trades: [], has_more: false } })
+                }
+                if (!isStartQ(q) && S.fill) { //任一日皆恰有一筆於該日起點之成交(不涉供應範圍之案用); 起點非日起點之續頁回空, 故分頁之缺陷不致無窮續頁
+                    return send(200, { jsonrpc: '2.0', result: { trades: a % DAY === 0 ? [{ ...TRADES[0], trade_id: `F-${a}`, timestamp: a }] : [], has_more: false } })
                 }
                 let d = dayOf(a)
                 if (S.badDays.has(d)) {
@@ -94,7 +112,7 @@ describe('api-download', function() {
                     return send(200, { jsonrpc: '2.0', result: { has_more: false } })
                 }
                 let count = Number(q.get('count'))
-                let all = q.get('currency') === 'ETH' ? TRADES.filter((t) => t.timestamp >= a && t.timestamp <= b) : []
+                let all = q.get('currency') === 'ETH' ? [...(S.early ? [EARLY] : []), ...TRADES].filter((t) => t.timestamp >= a && t.timestamp <= b) : []
                 let page = all.slice(0, count)
                 if (S.junk && page.length > 0) {
                     //無編號之成交: 正規化後應被丟棄
@@ -189,8 +207,10 @@ describe('api-download', function() {
         assert.ok(r3.pages === 1 && r3.trades.length === TRADES.length, '預設之單頁筆數不符')
         assert.ok(tradeQs()[0].get('count') === '10000', '預設count應為10000')
 
-        //他幣別無資料 ⇒ 空(有效之回答)
-        assert.deepStrictEqual((await wdd.downloadTrades('BTC', 'option', D1, D1 + DAY)).trades, [])
+        //供應範圍內確實無成交之區間(02-29, 來源自02-20起有成交) ⇒ 空(有效之回答)
+        assert.deepStrictEqual((await wdd.downloadTrades('ETH', 'option', D1 - DAY, D1)).trades, [])
+        //來源無任何成交之幣別 ⇒ 早於供應範圍, 拋錯(不得回空)
+        await assert.rejects(() => wdd.downloadTrades('BTC', 'option', D1, D1 + DAY), (e) => e.kind === 'outOfRange')
 
         //起迄可為數字字串
         assert.ok((await wdd.downloadTrades('ETH', 'option', String(D1), ` ${D1 + DAY} `)).trades.length === 28, '數字字串之起迄應可')
@@ -391,6 +411,11 @@ describe('api-download', function() {
         assert.throws(() => wdd.readTrades(fd5, D1, D1 + 1), (e) => e.message === 'invalid trade file: unexpected header')
         put('2024-03-01', zlib.gzipSync(Buffer.from('ts,id,name,dir,amount,price,iv,index,mark\n1,a\n')))
         assert.throws(() => wdd.readTrades(fd5, D1, D1 + 1), (e) => e.message === 'invalid trade file: unexpected row')
+        //時刻欄為空或純空白之列(Number為0, 曾得ts 0而被區間濾掉、不報錯)⇒ 讀取即拋
+        for (let ts of ['', '   ']) {
+            put('2024-03-01', zlib.gzipSync(Buffer.from(`ts,id,name,dir,amount,price,iv,index,mark\n${ts},a,ETH-8MAR24-3000-P,buy,1,0.01,50,3300,0.01\n`)))
+            assert.throws(() => wdd.readTrades(fd5, D1, D1 + 1), (e) => e.message === 'invalid trade file: unexpected row', `時刻欄「${ts}」應拋`)
+        }
         put('2024-03-01', Buffer.from('not gzip'))
         assert.throws(() => wdd.readTrades(fd5, D1, D1 + 1), (e) => !e.message.includes('2024-03-01'))
     })
@@ -696,7 +721,7 @@ describe('api-download', function() {
         //主機之尾端斜線與路徑前綴: 請求之路徑為 <路徑前綴>/api/v2/public/...
         let wdd = WDwdataDeribit({ minGapMs: 0, hostHistory: `${host}/`, hostLive: `${host}///` })
         srv.requests.length = 0
-        await wdd.downloadTrades('ETH', 'option', D1, D1 + 1)
+        await wdd.downloadTrades('ETH', 'option', D1, D1 + DAY)
         await wdd.downloadVolIndex('ETH', D1, D1 + H)
         assert.ok(srv.requests[0].url.startsWith('/api/v2/public/get_last_trades_by_currency_and_time?') && srv.requests[1].url.startsWith('/api/v2/public/get_volatility_index_data?'), `路徑不符 ${srv.requests.map((q) => q.url)}`)
         let p2 = WDwdataDeribit({ minGapMs: 0, hostHistory: `${host}/pre/fix/` })
@@ -708,7 +733,7 @@ describe('api-download', function() {
         let msgs = []
         WDwdataDeribit({ minGapMs: secret, debug: true, funLog: (m) => msgs.push(m) })
         assert.ok(msgs.length === 1 && msgs[0].includes('invalid opt.minGapMs') && !msgs[0].includes(secret), `警告不符 ${JSON.stringify(msgs)}`)
-        assert.deepStrictEqual(Object.keys(wdd), ['downloadTrades', 'saveTrades', 'readTrades', 'summarizeRange', 'aggregateTrades', 'summarizeCells', 'parseInstrument', 'downloadVolIndex', 'saveVolIndex', 'stats'])
+        assert.deepStrictEqual(Object.keys(wdd), ['downloadTrades', 'getTradesStart', 'saveTrades', 'readTrades', 'summarizeRange', 'aggregateTrades', 'summarizeCells', 'parseInstrument', 'downloadVolIndex', 'saveVolIndex', 'stats'])
     })
 
     it('D10 歷史主機與即時主機: 逐筆成交(下載與逐日存檔)走hostHistory, 波動指數(下載與存檔)走hostLive(兩者各為獨立之伺服器)', async function() {
@@ -726,9 +751,10 @@ describe('api-download', function() {
             let fp = path.join(fresh('D10'), 'v.csv')
             await wdd.saveVolIndex('ETH', fp, D1, D1 + H)
             let sv = await wdd.saveTrades('ETH', 'option', path.join(FD, 'D10t'), '2024-03-01', { dayEnd: '2024-03-01' })
-            assert.ok(t.trades.length === 28 && v.length === 1 && fs.readFileSync(fp, 'utf8').split('\n')[1] === `${D1},1,2,0.5,1.5` && sv.saved.length === 1 && sv.saved[0].n === 28, '各主機之回應不符')
-            assert.ok(srv.requests.length === 2 && srv.requests.every((r) => r.url.includes('get_last_trades')) && live.requests.length === 2 && live.requests.every((r) => r.url.includes('get_volatility_index_data')), `請求之主機不符 ${srv.requests.length} ${live.requests.length}`)
-            assert.ok(wdd.stats.requests === 4, '請求數應跨主機累計')
+            let start = await wdd.getTradesStart('ETH', 'option') //查最早成交亦屬歷史主機
+            assert.ok(t.trades.length === 28 && v.length === 1 && fs.readFileSync(fp, 'utf8').split('\n')[1] === `${D1},1,2,0.5,1.5` && sv.saved.length === 1 && sv.saved[0].n === 28 && start === EARLY.timestamp, '各主機之回應不符')
+            assert.ok(srv.requests.length === 3 && srv.requests.every((r) => r.url.includes('get_last_trades')) && live.requests.length === 2 && live.requests.every((r) => r.url.includes('get_volatility_index_data')), `請求之主機不符 ${srv.requests.length} ${live.requests.length}`)
+            assert.ok(wdd.stats.requests === 5, '請求數應跨主機累計')
         }
         finally {
             await live.close()
@@ -740,6 +766,8 @@ describe('api-download', function() {
         let msgDay = (name) => `invalid ${name}: must be a day string in YYYY-MM-DD`
 
         //現在 = 2101-01-01(取樣之日皆已完整): 清單須與手算者相同, 每日一個請求, 起訖為該日之[00:00, 次日00:00)
+        //本案驗日之清單, 與供應範圍無關: 假伺服器令每日皆有一筆成交(無回空之日, 不查最早)
+        S.fill = true
         fc.set(Date.UTC(2101, 0, 1))
         let wdd = mk()
         let spans = [
@@ -836,5 +864,215 @@ describe('api-download', function() {
         let rY = wdd.readTrades(fdY, startOf('2024-01-01') - 1, startOf('2024-01-01') + 1)
         assert.deepStrictEqual(rY.trades.map((t) => t.id), ['Y-1', 'Y-2'])
         assert.deepStrictEqual(rY.missingDays, [])
+    })
+
+    //早於供應範圍: 固定訊息(不帶輸入值)與欄; S.early為false時來源之供應範圍自03-01起(首筆03-01 00:10)
+    let isOor = (e) => e.message === 'tStart is before the range served by the source: get the available start by getTradesStart' && e.kind === 'outOfRange' && e.httpStatus === null && e.code === null && e.attempts === 0
+    let oor = (day) => ({ day, kind: 'outOfRange', httpStatus: null, attempts: 0 })
+    let plan = (status, body) => (req, res, send) => {
+        send(status, body)
+        return 'sent'
+    }
+    let okBody = (result) => ({ jsonrpc: '2.0', result })
+
+    it('D12 getTradesStart: 查最早一筆成交之時刻(1次請求, 自0起遞增取1筆), 來源無任何成交者為null, 回應格式不符為invalidResponse, 必須參數無效即拋', async function() {
+        let wdd = mk()
+        assert.strictEqual(await wdd.getTradesStart('ETH', 'option'), EARLY.timestamp)
+        let q = tradeQs()[0]
+        assert.ok(srv.requests.length === 1 && q.get('currency') === 'ETH' && q.get('kind') === 'option' && q.get('start_timestamp') === '0' && q.get('end_timestamp') === String(D1 + 2 * DAY + 12 * H) && q.get('count') === '1' && q.get('sorting') === 'asc', `查詢不符 ${q}`)
+        S.early = false
+        assert.strictEqual(await wdd.getTradesStart('ETH', 'option'), TRADES[0].timestamp)
+        assert.strictEqual(await wdd.getTradesStart('BTC', 'option'), null)
+
+        //回應格式不符: 成交非陣列、首筆非物件、時刻缺或非毫秒時間戳(字串、非整數、超出年份9999)
+        let bodies = [{ has_more: false }, { trades: {} }, { trades: [null] }, { trades: [{}] }, { trades: [{ timestamp: null }] }, { trades: [{ timestamp: String(D1) }] }, { trades: [{ timestamp: D1 + 0.5 }] }, { trades: [{ timestamp: 1e20 }] }, { trades: [{ timestamp: 253402300800000 }] }, { trades: [{ timestamp: -62167219200001 }] }]
+        for (let i = 0; i < bodies.length; i++) {
+            S.startPlan = plan(200, okBody(bodies[i]))
+            await assert.rejects(() => wdd.getTradesStart('ETH', 'option'), (e) => e.kind === 'invalidResponse' && e.httpStatus === 200 && e.attempts === 1, `第${i}種回應`)
+        }
+        S.startPlan = plan(200, okBody(null)) //無result: 請求端即判invalidResponse(會重試)
+        await assert.rejects(() => wdd.getTradesStart('ETH', 'option'), (e) => e.kind === 'invalidResponse' && e.attempts === 2)
+
+        S.startPlan = null
+        srv.requests.length = 0
+        await assert.rejects(() => wdd.getTradesStart('', 'option'), (e) => e.message === 'invalid currency: must be a non-empty string')
+        await assert.rejects(() => wdd.getTradesStart('ETH'), (e) => e.message === 'invalid kind: must be a non-empty string')
+        assert.ok(srv.requests.length === 0, '必須參數無效時不應送請求')
+    })
+
+    it('D13 downloadTrades早於供應範圍: 首頁之首筆不在tStart當日者查1次最早成交, tStart早於其所屬UTC日之起點即reject(kind為outOfRange), 續頁之前即拒; 首筆在tStart當日者不多送請求', async function() {
+        let wdd = mk()
+        S.early = false
+        let dl = (a, b, opt) => wdd.downloadTrades('ETH', 'option', a, b, opt)
+
+        //界線前數日(首頁空)、界線前1毫秒(首筆為次日之成交)、跨越界線之多頁範圍: 皆拒, 只送1次分頁與1次查最早(不先抓完各頁)
+        for (let [a, b, opt] of [[D1 - 5 * DAY, D1 - 4 * DAY, {}], [D1 - 1, D1 + DAY, {}], [D1 - 5 * DAY, D1 + 3 * DAY, { count: 7 }]]) {
+            srv.requests.length = 0
+            await assert.rejects(() => dl(a, b, opt), isOor, `[${a}, ${b})`)
+            assert.ok(dayQs().length === 1 && startQs().length === 1 && srv.requests.length === 2, `請求數不符 ${dayQs().length} ${startQs().length}`)
+        }
+
+        //起點即界線當日(首筆00:10晚於00:00): 照常下載, 不查最早
+        srv.requests.length = 0
+        assert.deepStrictEqual((await dl(D1, D1 + DAY)).trades.map((t) => t.trade_id), idsIn(D1, D1 + DAY))
+        assert.ok(startQs().length === 0 && srv.requests.length === 1, '正常情形之請求數應不變')
+
+        //界線當日首筆之前之區間(無成交): 查1次最早, tStart不早於其日起點 ⇒ 空, 不拋
+        srv.requests.length = 0
+        assert.deepStrictEqual((await dl(D1, D1 + 60000)).trades, [])
+        assert.ok(startQs().length === 1 && srv.requests.length === 2, `請求數不符 ${srv.requests.length}`)
+
+        //首筆恰在tStart次日00:00:00.000(不在tStart當日) ⇒ 查1次; tStart在供應範圍內 ⇒ 照常
+        srv.requests.length = 0
+        let r = await dl(D1 + 23 * H, D1 + DAY + 1)
+        assert.deepStrictEqual(r.trades.map((t) => t.trade_id), idsIn(D1 + 23 * H, D1 + DAY + 1))
+        assert.ok(r.trades.length === 1 && r.trades[0].timestamp === D1 + DAY && startQs().length === 1 && dayQs().length === 1, `邊界之首筆 ${srv.requests.length}`)
+
+        //首筆不在tStart當日而有多頁: 只查1次
+        srv.requests.length = 0
+        let r2 = await dl(D1 + 23 * H, D1 + 3 * DAY, { count: 7 })
+        assert.ok(r2.pages >= 4 && startQs().length === 1 && r2.trades.length === idsIn(D1 + 23 * H, D1 + 3 * DAY).length, `多頁之查詢數 ${startQs().length}`)
+
+        //首頁全為無效項(null、無成交時刻、範圍外): 範圍內照舊回空; 早於供應範圍者拒
+        S.dayPlan = (req, res, send, a) => {
+            //只有首頁(起點為該區間之tStart)回無效項, 其後回空
+            send(200, okBody({ trades: a === D1 + 23 * H || a === D1 - 3 * DAY ? [null, {}, { timestamp: a - 5, trade_id: 'x' }] : [], has_more: false }))
+            return 'sent'
+        }
+        assert.deepStrictEqual((await dl(D1 + 23 * H, D1 + DAY)).trades, [])
+        await assert.rejects(() => dl(D1 - 3 * DAY, D1 - 2 * DAY), isOor)
+        S.dayPlan = null
+
+        //查最早失敗: 以其失敗之種類reject(不回不完整之資料)
+        S.startPlan = plan(503, { jsonrpc: '2.0', error: { code: 13028, message: 'x' } })
+        await assert.rejects(() => dl(D1 - 3 * DAY, D1 - 2 * DAY), (e) => e.kind === 'maintenance' && e.httpStatus === 503 && e.attempts === 2)
+    })
+
+    it('D14 saveTrades早於供應範圍之日: 不寫檔並列入failed(outOfRange), 其後不再送請求, 供應範圍內之日照常; 既有之檔不重抓; 來源恢復供應較早者後重跑即補存', async function() {
+        fc.set(D1 + 3 * DAY + 12 * H)
+        S.early = false
+        let evs = []
+        let wdd = mk({ onTrace: (e) => evs.push(e) })
+        let early = ['2024-02-25', '2024-02-26', '2024-02-27', '2024-02-28', '2024-02-29']
+
+        //界線當日(首筆00:10)照常存檔; 更早之日不寫檔
+        let fd = fresh('D14a')
+        let r = await wdd.saveTrades('ETH', 'option', fd, '2024-02-25')
+        assert.deepStrictEqual(r.failed, early.map(oor))
+        assert.deepStrictEqual(r.saved.map((x) => [x.day, x.n]), [['2024-03-01', 28], ['2024-03-02', 18], ['2024-03-03', 9]])
+        assert.ok(r.days === 8 && r.halted === null && r.skipped === 0, `回傳不符 ${JSON.stringify(r)}`)
+        assert.deepStrictEqual(filesIn(fd), ['2024/2024-03-01.csv.gz', '2024/2024-03-02.csv.gz', '2024/2024-03-03.csv.gz'])
+        assert.ok(dayQs().length === 4 && startQs().length === 1 && srv.requests.length === 5, `請求數不符 ${dayQs().length} ${startQs().length}`)
+        assert.deepStrictEqual(evs.filter((e) => e.type === 'day').map((e) => [e.day, e.state, e.n, e.kind]), [...early.map((d) => [d, 'failed', null, 'outOfRange']), ['2024-03-01', 'saved', 28, null], ['2024-03-02', 'saved', 18, null], ['2024-03-03', 'saved', 9, null]])
+        assert.ok(!evs.some((e) => e.type === 'halt'), '早於供應範圍不停止本次執行')
+        assert.deepStrictEqual(wdd.readTrades(fd, Date.UTC(2024, 1, 25), D1 + DAY).missingDays, early)
+
+        //541日之範圍其中539日超出: 請求數為常數(首日之分頁、查最早、供應範圍內之2日)
+        fc.set(D1 + 2 * DAY + 12 * H)
+        let first = dayOf(D1 - 539 * DAY)
+        srv.requests.length = 0
+        let r2 = await mk().saveTrades('ETH', 'option', fresh('D14b'), first)
+        assert.ok(r2.days === 541 && r2.failed.length === 539 && r2.saved.length === 2 && srv.requests.length === 4, `常數級之請求數 ${r2.days} ${r2.failed.length} ${srv.requests.length}`)
+
+        //來源無任何成交: 全部日皆outOfRange, 2個請求
+        srv.requests.length = 0
+        let r3 = await mk().saveTrades('BTC', 'option', fresh('D14c'), first)
+        assert.ok(r3.days === 541 && r3.failed.length === 541 && r3.failed.every((x) => x.kind === 'outOfRange') && r3.saved.length === 0 && srv.requests.length === 2, `無任何成交 ${r3.failed.length} ${srv.requests.length}`)
+
+        //既有之每日檔(含早於供應範圍之0筆檔)照舊不重抓、不改
+        let fdE = fresh('D14d')
+        let old = fpOfDay(fdE, '2024-02-26')
+        let empty = zlib.gzipSync(Buffer.from('ts,id,name,dir,amount,price,iv,index,mark\n'))
+        fs.mkdirSync(path.dirname(old), { recursive: true })
+        fs.writeFileSync(old, empty)
+        let r4 = await mk().saveTrades('ETH', 'option', fdE, '2024-02-25')
+        assert.ok(r4.skipped === 1 && r4.failed.map((x) => x.day).join() === '2024-02-25,2024-02-27,2024-02-28,2024-02-29', `既有之檔 ${JSON.stringify(r4)}`)
+        assert.ok(fs.readFileSync(old).equals(empty), '既有之檔不應改')
+
+        //來源恢復供應較早者後重跑: 範圍內確實無成交之日寫0筆檔, 查最早只1次
+        S.early = true
+        srv.requests.length = 0
+        let r5 = await mk().saveTrades('ETH', 'option', fdE, '2024-02-25')
+        assert.deepStrictEqual(r5.saved.map((x) => [x.day, x.n]), [['2024-02-25', 0], ['2024-02-27', 0], ['2024-02-28', 0], ['2024-02-29', 0]])
+        assert.ok(r5.failed.length === 0 && r5.skipped === 3 && dayQs().length === 4 && startQs().length === 1, `重跑 ${JSON.stringify(r5)} ${startQs().length}`)
+        assert.strictEqual(zlib.gunzipSync(fs.readFileSync(fpOfDay(fdE, '2024-02-25'))).toString('utf8'), 'ts,id,name,dir,amount,price,iv,index,mark\n')
+    })
+
+    it('D15 saveTrades: 最早成交即在該日而該日回空(兩次查詢之間該日已移出供應範圍)列入outOfRange, 不寫成0筆檔', async function() {
+        fc.set(D1 + 3 * DAY + 12 * H)
+        S.early = false
+        S.emptyDays = new Set(['2024-03-01'])
+        let fd = fresh('D15a')
+        let r = await mk().saveTrades('ETH', 'option', fd, '2024-03-01')
+        assert.deepStrictEqual(r.failed, [oor('2024-03-01')])
+        assert.deepStrictEqual(r.saved.map((x) => x.day), ['2024-03-02', '2024-03-03'])
+        assert.ok(!fs.existsSync(fpOfDay(fd, '2024-03-01')), '不應寫0筆檔')
+
+        //最早成交恰在該日00:00:00.000亦同
+        S.startPlan = plan(200, okBody({ trades: [{ timestamp: D1, trade_id: 'z' }], has_more: false }))
+        let fd2 = fresh('D15b')
+        let r2 = await mk().saveTrades('ETH', 'option', fd2, '2024-03-01', { dayEnd: '2024-03-01' })
+        assert.deepStrictEqual(r2.failed, [oor('2024-03-01')])
+        assert.ok(r2.saved.length === 0 && filesIn(fd2).length === 0, '不應寫0筆檔')
+    })
+
+    it('D16 saveTrades查最早成交失敗: 該日以其失敗種類列入(503、429停止本次; 逾時併入netFailTimes; 格式不符不停止), 下一個回空之日再查, 查成功後沿用', async function() {
+        fc.set(D1 + 3 * DAY + 12 * H)
+        S.early = false
+        let rest = ['2024-02-26', '2024-02-27', '2024-02-28', '2024-02-29', '2024-03-01', '2024-03-02', '2024-03-03']
+        let brief = (r) => r.failed.map((x) => [x.day, x.kind, x.httpStatus, x.attempts])
+
+        //503、429用盡重試: 停止本次, 未送者為notRequested, 不寫任何檔
+        for (let [status, code, kind] of [[503, 13028, 'maintenance'], [429, 10028, 'rateLimited']]) {
+            S.startPlan = plan(status, { jsonrpc: '2.0', error: { code, message: 'x' } })
+            srv.requests.length = 0
+            let fd = fresh(`D16-${status}`)
+            let r = await mk().saveTrades('ETH', 'option', fd, '2024-02-25')
+            assert.deepStrictEqual(brief(r), [['2024-02-25', kind, status, 2], ...rest.map((day) => [day, 'notRequested', null, 0])])
+            assert.ok(r.halted === kind && r.saved.length === 0 && filesIn(fd).length === 0 && dayQs().length === 1 && startQs().length === 2, `${kind} ${JSON.stringify(r)}`)
+        }
+
+        //回應格式不符: 不停止; 下一個回空之日再查, 查成功後沿用
+        let n = 0
+        S.startPlan = (req, res, send) => {
+            n++
+            if (n === 1) {
+                send(200, okBody({ has_more: false }))
+                return 'sent'
+            }
+            return 'normal'
+        }
+        srv.requests.length = 0
+        let m = await mk().saveTrades('ETH', 'option', fresh('D16c'), '2024-02-25')
+        assert.deepStrictEqual(brief(m), [['2024-02-25', 'invalidResponse', 200, 1], ['2024-02-26', 'outOfRange', null, 0], ['2024-02-27', 'outOfRange', null, 0], ['2024-02-28', 'outOfRange', null, 0], ['2024-02-29', 'outOfRange', null, 0]])
+        assert.ok(m.halted === null && m.saved.length === 3 && dayQs().length === 5 && startQs().length === 2, `格式不符 ${startQs().length} ${dayQs().length}`)
+
+        //逾時: 查詢失敗之日各查各的, 連續netFailTimes(預設3)日即停止(以伺服器已收到請求為同步點, 於假時鐘觸發逾時)
+        let seen = 0
+        let waiters = []
+        S.startPlan = () => {
+            seen++
+            waiters.splice(0).forEach((w) => w())
+            return 'hang'
+        }
+        let waitSeen = (k) => new Promise((resolve) => {
+            let chk = () => {
+                if (seen >= k) {
+                    resolve()
+                }
+                else {
+                    waiters.push(chk)
+                }
+            }
+            chk()
+        })
+        let p = mk().saveTrades('ETH', 'option', fresh('D16d'), '2024-02-25')
+        for (let k = 1; k <= 6; k++) {
+            await waitSeen(k)
+            fc.fireTimeouts()
+        }
+        let t = await p
+        assert.deepStrictEqual(brief(t), [['2024-02-25', 'timeout', null, 2], ['2024-02-26', 'timeout', null, 2], ['2024-02-27', 'timeout', null, 2], ...rest.slice(2).map((day) => [day, 'notRequested', null, 0])])
+        assert.ok(t.halted === 'network' && t.saved.length === 0, `逾時 ${JSON.stringify(t)}`)
     })
 })
