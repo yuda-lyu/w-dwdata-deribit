@@ -68,7 +68,7 @@ let downloadVolIndex = async (client, host, currency, tStart, tEnd, opt = {}) =>
 
 /**
  * 下載並存成CSV(欄：ts,open,high,low,close；區間為半開[tStart, tEnd)，見downloadVolIndex；先寫同資料夾之暫存檔再改名；整檔重寫，範圍內無資料時為只有欄名之檔)。
- * 改名時目標檔被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成時reject固定訊息'failed to write the volatility index file'(不帶路徑，系統錯誤碼設於code)，既有之檔維持原內容，暫存檔清除(清除時仍被占用者除外)。上層資料夾不存在時自動建立；fp之位置為資料夾或連結者不寫入而reject。
+ * 改名時目標檔被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成時reject固定訊息'failed to write the volatility index file'(不帶路徑，錯誤碼設於code)，既有之檔維持原內容，暫存檔清除(清除時仍被占用者除外)。上層資料夾不存在時自動建立；fp之位置為資料夾或連結者不寫入而reject(code為'EISDIR'、'EINVAL')；於Windows，fp之任一段為保留裝置名(如'NUL'、'CON')或以點、空白結尾者亦不寫入而reject(無code)。
  *
  * @async
  * @function saveVolIndex

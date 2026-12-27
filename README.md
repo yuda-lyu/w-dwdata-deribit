@@ -209,7 +209,7 @@ listEmpty()
 - **重試**：每次請求失敗時重試 `retryTimes` 次，第 i 次前等待 `timeRetry × 3^(i−1)` 毫秒(不超過 `timeRetryMax`)。重試之情形：連線錯誤(`network`)、逾時(`timeout`)、HTTP 5xx(含 503 維護 `maintenance`)、HTTP 429 或錯誤代碼 10028(流量限制 `rateLimited`，HTTP 200 而帶此代碼者亦同)、HTTP 2xx 而回應無 `result`(`invalidResponse`，如代理之 HTML 頁面)；400(`badRequest`)與其餘 4xx、3xx 不重試(轉址不跟隨)。回應之 `Retry-After` 不讀，等待只依上式。請求成功時不多送請求、不多等待。
 - **失敗物件**：重試用盡後 reject 之 `Error` 帶 `kind`、`httpStatus`、`code`(回應內之錯誤代碼，無則 `null`)、`attempts`；訊息為 `request failed: kind[…] status[…] attempts[…]`，不帶網址與參數。
 - **`saveTrades` 之失敗與停止**：請求失敗之日不寫檔，列入 `failed: [{ day, kind, httpStatus, attempts }]`。停止本次執行之後續請求(續送會白等或延長限制)：維護(503)或流量限制用盡重試；連續 `netFailTimes` 日皆為連線層失敗(`network`、`timeout`；中間有成功之日者歸零)。`halted` 為停止之原因(`'maintenance'`、`'rateLimited'`、`'network'`，未停止為 `null`)，未送之日列入 `failed`(`kind: 'notRequested'`、`attempts: 0`)。5xx 用盡、回應格式不符、單頁上限(`pagingLimit`)、早於供應範圍(`outOfRange`，非請求失敗，`attempts: 0`)之日只列入 `failed`，不停止。
-- **檔案寫入之錯誤**(磁碟已滿、無權限等)不屬請求失敗：`saveTrades` 直接 reject(訊息 `failed to write the trade file`)，其後之日不處理，已存之日保留，下次執行再補；`saveVolIndex` 亦 reject(訊息 `failed to write the volatility index file`)。訊息固定而不帶路徑，系統錯誤碼(如 `ENOSPC`、`EPERM`)設於錯誤之 `code`，沒有 `kind`；目標之位置已是資料夾或連結者沒有 `code`。
+- **檔案寫入之錯誤**(磁碟已滿、無權限等)不屬請求失敗：`saveTrades` 直接 reject(訊息 `failed to write the trade file`)，其後之日不處理，已存之日保留，下次執行再補；`saveVolIndex` 亦 reject(訊息 `failed to write the volatility index file`)。訊息固定而不帶路徑，錯誤碼設於錯誤之 `code`，沒有 `kind`：系統錯誤碼(如 `ENOSPC`、`EPERM`)，目標之位置已是資料夾者為 `EISDIR`、已是連結者為 `EINVAL`、上層為檔案者為 `ENOTDIR`。於 Windows，路徑之任一段為保留裝置名(如 `NUL`、`CON`)或以點、空白結尾者不寫入，沒有 `code`。
 
 ## Throttle
 
@@ -253,6 +253,15 @@ npm test
 測試以本機假伺服器(只聽 127.0.0.1 之系統配發埠)與假時鐘進行，不連外。
 
 ## Breaking changes
+
+### 晚於 1.0.31
+
+`saveTrades`、`saveVolIndex` 寫不成時之 `code`(`wsemi` 1.9.128 起；訊息不變，寫得成者之檔案與回傳不變)：
+
+- 目標之位置已是資料夾者為 `EISDIR`、已是連結者為 `EINVAL`(以往沒有 `code`)。
+- 存放資料夾或年份夾之位置為檔案者為 `ENOTDIR`(以往為 `EEXIST`)。
+- 於 Windows，路徑之任一段為保留裝置名(如 `NUL`、`CON`)或以點、空白結尾者 reject 而不寫入，沒有 `code`(以往照寫，所得之檔多數程式開不了也刪不掉)。
+- 以 `EEXIST` 或「沒有 `code`」判斷者，改依上列代碼判斷。
 
 ### 晚於 1.0.30
 

@@ -166,7 +166,7 @@
 
 - 套件寫出之檔只有兩種,各一站點:每日檔(`src/trades.mjs` 之 `writeDayFile`,wsemi `fsWriteBufferAtomic`)與波動指數檔(`src/volIndex.mjs` 之 `saveVolIndex`,wsemi `fsWriteTextAtomic`);結果一律經 wsemi `chkFsResult` 轉為拋錯.不自寫暫存檔、改名與清除.
 - 暫存檔在同資料夾,名為 `<檔名>.<pid>-<時間>-<隨機碼>.tmp`,每次寫入各異:同一行程之多個執行緒(`process.pid` 相同、模組層之序號各自自 1 起)存同一檔時不共用暫存檔.只以 `pid` 或 `pid` 加序號命名者會互相改走對方之檔(得 `ENOENT`,或存下對方之內容).
-- 改名遇占用類錯誤(`EPERM`、`EBUSY`、`EACCES`)重試至多 3 次(50、100、150 毫秒,同步等待);重試用盡、磁碟已滿等 ⇒ 拋固定訊息(`failed to write the trade file`、`failed to write the volatility index file`),只帶 `code`(系統錯誤碼;位置為資料夾或連結者無),不帶路徑、無 `kind`;目標維持原內容,暫存檔清除(清除亦重試;仍被占用者留下).
+- 改名遇占用類錯誤(`EPERM`、`EBUSY`、`EACCES`)重試至多 3 次(50、100、150 毫秒,同步等待);重試用盡、磁碟已滿等 ⇒ 拋固定訊息(`failed to write the trade file`、`failed to write the volatility index file`),只帶 `code`(系統錯誤碼;`wsemi` 1.9.128 起,位置為資料夾者 `EISDIR`、為連結者 `EINVAL`、上層為檔案者 `ENOTDIR`,原依序為無、無、`EEXIST`;Windows 上路徑含保留裝置名或以點、空白結尾之名稱者拒寫,無 `code`),不帶路徑、無 `kind`;目標維持原內容,暫存檔清除(清除亦重試;仍被占用者留下).
 - 兩方同時寫同一檔:結果為其中一方之完整內容;互搶目標仍可能於重試用盡時失敗(占用類),不保證雙方皆成功.
 - 盤點:`Grep "fsWrite|chkFsResult\(" src`(`import` 之外只應有上列兩處);`Grep "writeFileSync|renameSync|unlinkSync|mkdirSync|\.tmp" src` 應無.
-- 測試:`api-download` D4(年份夾之位置為檔案)、D17(波動指數:短暫占用、持續占用、位置為資料夾)、D18(每日檔:短暫占用、持續占用且首次清除亦被占用、下次執行補存)、D19(兩個執行緒同時存同一檔,`test/tools/volWorker.mjs`:每輪於改名前會合並回報等不到對方之次數,先斷言該次數為 0〔到場計數在一前一後執行時亦滿,不足以證明同時〕,再斷言 0 次 `ENOENT` 而非 0 次失敗);變異 T28、T78、V15、V16(T28、V16 之直接寫入照常建立上層資料夾,只改「非原子、不重試」一項).占用以真的開著檔重現(Windows;其他平台改名不受開檔影響,改拋同形之錯誤).
+- 測試:`api-download` D4(年份夾之位置為檔案,`ENOTDIR`)、D17(波動指數:短暫占用、持續占用、位置為資料夾〔`EISDIR`〕)、D18(每日檔:短暫占用、持續占用且首次清除亦被占用、下次執行補存)、D19(兩個執行緒同時存同一檔,`test/tools/volWorker.mjs`:每輪於改名前會合並回報等不到對方之次數,先斷言該次數為 0〔到場計數在一前一後執行時亦滿,不足以證明同時〕,再斷言 0 次 `ENOENT` 而非 0 次失敗);變異 T28、T78、V15、V16(T28、V16 之直接寫入照常建立上層資料夾,只改「非原子、不重試」一項).占用以真的開著檔重現(Windows;其他平台改名不受開檔影響,改拋同形之錯誤).

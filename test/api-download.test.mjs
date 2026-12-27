@@ -449,7 +449,7 @@ describe('api-download', function() {
         let fd3 = fresh('D4c')
         fs.mkdirSync(fd3, { recursive: true })
         fs.writeFileSync(path.join(fd3, '2024'), 'x')
-        await assert.rejects(() => wdd.saveTrades('ETH', 'option', fd3, '2024-03-01', { dayEnd: '2024-03-01' }), isWriteErr('failed to write the trade file', 'EEXIST'))
+        await assert.rejects(() => wdd.saveTrades('ETH', 'option', fd3, '2024-03-01', { dayEnd: '2024-03-01' }), isWriteErr('failed to write the trade file', 'ENOTDIR'))
         assert.deepStrictEqual(filesIn(fd3), ['2024'], '寫檔失敗不應殘留暫存檔')
 
         //檔案損毀: 欄名不符、欄數不符、非gzip ⇒ 讀取即拋(訊息不帶內容與路徑)
@@ -1155,7 +1155,7 @@ describe('api-download', function() {
         undos.splice(0).forEach((f) => f())
         let fdBad = path.join(fd, 'sub')
         fs.mkdirSync(fdBad)
-        await assert.rejects(() => wdd.saveVolIndex('ETH', fdBad, D1, D1 + 2 * H), isWriteErr('failed to write the volatility index file', undefined))
+        await assert.rejects(() => wdd.saveVolIndex('ETH', fdBad, D1, D1 + 2 * H), isWriteErr('failed to write the volatility index file', 'EISDIR'))
         assert.ok(fs.statSync(fdBad).isDirectory() && fs.readdirSync(fdBad).length === 0, '資料夾應原樣')
         assert.deepStrictEqual(filesIn(fd), ['v.csv'], '不應殘留暫存檔')
     })
