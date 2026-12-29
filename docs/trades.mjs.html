@@ -45,25 +45,29 @@
     
     <section>
         <article>
-            <pre class="prettyprint source linenums"><code>import fs from 'fs'
-import path from 'path'
+            <pre class="prettyprint source linenums"><code>import path from 'path'
 import zlib from 'zlib'
-import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isday from 'wsemi/src/isday.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
-import isnum from 'wsemi/src/isnum.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
 import addDay from 'wsemi/src/addDay.mjs'
 import getTimeBetween from 'wsemi/src/getTimeBetween.mjs'
 import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import timers from './timers.mjs'
-import { fail, needStr, needRange } from './opts.mjs'
+import { fail, needStr, needPath, needRange, optReader, pickOpt } from './opts.mjs'
+import { invalidResponse } from './request.mjs'
+import { hasFile, chkTarget, readFile } from './files.mjs'
 
 
 const DAY = 86400000
 const MONTHS = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 }
 const COLS = ['ts', 'id', 'name', 'dir', 'amount', 'price', 'iv', 'index', 'mark']
 const API_TRADES = '/api/v2/public/get_last_trades_by_currency_and_time'
+
+//每日檔讀寫失敗之固定訊息(不帶路徑)
+const MSG_WRITE = 'failed to write the trade file'
+const MSG_READ = 'failed to read the trade file'
 
 
 /**
@@ -132,20 +136,26 @@ let csvOfTrades = (rows) => {
 }
 
 
-//tradesOfCsv, CSV文字 → 正規化後之成交(欄名不符、欄數不符、時刻欄為空或非有限數字即拋, 訊息不帶內容)
+//tradesOfCsv, CSV文字 → 正規化後之成交(欄名不符、欄數不符、時刻欄為空、數值欄非十進位之有限數字即拋, 訊息不帶內容); 時刻以外之數值欄為空字串者為null
 let tradesOfCsv = (text) => {
     let lines = String(text).split('\n').filter((s) => s.length > 0)
     if (lines[0] !== COLS.join(',')) {
         throw new Error('invalid trade file: unexpected header')
     }
-    let num = (v) => (v === '' ? null : Number(v))
-    return lines.slice(1).map((s) => {
-        let p = s.split(',')
-        //時刻欄: Number('')與Number(' ')為0, 會得ts 0而其後被區間濾掉, 故以isnum(空字串與純空白字串非數字)併有限性判定
-        if (p.length !== COLS.length || !isnum(p[0]) || !Number.isFinite(Number(p[0]))) {
+    //req, 數值欄: 不直接用Number(' '為0、'0x10'為16、'abc'為NaN, 損毀之檔會靜默算出錯值), 一律以isenum判定
+    let req = (v) => {
+        if (!isenum(v)) {
             throw new Error('invalid trade file: unexpected row')
         }
-        return { ts: Number(p[0]), id: p[1], name: p[2], dir: p[3] === '' ? null : p[3], amount: num(p[4]), price: num(p[5]), iv: num(p[6]), index: num(p[7]), mark: num(p[8]) }
+        return Number(v)
+    }
+    let num = (v) => (v === '' ? null : req(v))
+    return lines.slice(1).map((s) => {
+        let p = s.split(',')
+        if (p.length !== COLS.length) {
+            throw new Error('invalid trade file: unexpected row')
+        }
+        return { ts: req(p[0]), id: p[1], name: p[2], dir: p[3] === '' ? null : p[3], amount: num(p[4]), price: num(p[5]), iv: num(p[6]), index: num(p[7]), mark: num(p[8]) }
     })
 }
 
@@ -160,17 +170,6 @@ let tsOfDay = (day) => Date.parse(`${day}T00:00:00Z`)
 
 //fpOfDay, 某UTC日之每日檔路徑 &lt;fdTrades>/&lt;YYYY>/&lt;YYYY-MM-DD>.csv.gz
 let fpOfDay = (fdTrades, day) => path.join(fdTrades, day.slice(0, 4), `${day}.csv.gz`)
-
-
-//invalidResponse, 回應之格式不符之錯誤(同請求端之失敗物件)
-let invalidResponse = () => {
-    let e = new Error('request failed: kind[invalidResponse] status[200] attempts[1]')
-    e.kind = 'invalidResponse'
-    e.httpStatus = 200
-    e.code = null
-    e.attempts = 1
-    return e
-}
 
 
 //outOfRange, 時刻早於來源之供應範圍之錯誤(欄同請求端之失敗物件; 非某次請求失敗, 故httpStatus、code為null而attempts為0); 訊息為固定文字, 不帶輸入值
@@ -203,24 +202,25 @@ let isBeforeServed = (ts, start) => start === null || ts &lt; tsOfDay(dayOfTs(st
 let getTradesStart = async (client, host, currency, kind) => {
     needStr('currency', currency)
     needStr('kind', kind)
-    let res = await client.getResult(`${host}${API_TRADES}`, { currency, kind, start_timestamp: 0, end_timestamp: timers.now(), count: 1, sorting: 'asc' })
-    if (!res || !Array.isArray(res.trades)) {
-        throw invalidResponse()
+    let r = await client.getResult(`${host}${API_TRADES}`, { currency, kind, start_timestamp: 0, end_timestamp: timers.now(), count: 1, sorting: 'asc' })
+    let trades = r.result.trades
+    if (!Array.isArray(trades)) {
+        throw invalidResponse(r)
     }
-    if (res.trades.length === 0) {
+    if (trades.length === 0) {
         return null
     }
-    let ts = res.trades[0] ? res.trades[0].timestamp : null
+    let ts = trades[0] ? trades[0].timestamp : null
     //時刻須為毫秒時間戳(數字, 年份0000~9999): 由它決定哪些日算早於供應範圍, 不寬收字串與非整數
     if (typeof ts !== 'number' || !iseint(ts, { use: 'timestamp' })) {
-        throw invalidResponse()
+        throw invalidResponse(r)
     }
     return ts
 }
 
 
 /**
- * 下載[tStart, tEnd)(毫秒)內某幣別、某種類之全部成交：依時刻遞增分頁，下一頁自本頁最後之時刻起(含)並以成交編號去重；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於opt.count)即無從以時刻續頁，拋錯。
+ * 下載[tStart, tEnd)(毫秒)內某幣別、某種類之全部成交：依時刻遞增分頁，下一頁自本頁最後之時刻起(含)並以成交編號(轉為字串比較，保留先出現者)去重；成交時刻非有限數字(含數字字串)者略過，某頁有成交而沒有一筆之時刻為有限數字者以回應格式不符reject(kind為'invalidResponse')；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於opt.count)即無從以時刻續頁，拋錯。
  * 來源只供應最近之一段期間，更早之時刻回空而非錯誤：第1頁之首筆成交不在tStart所屬之UTC日(含整頁為空)者，續頁之前以getTradesStart查1次，tStart早於供應範圍(最早成交所在UTC日之起點晚於tStart，或來源無任何成交)即reject(kind為'outOfRange'、httpStatus與code為null、attempts為0)，不回不完整之資料。首筆即在tStart當日者不多送請求。
  *
  * @async
@@ -233,6 +233,8 @@ let getTradesStart = async (client, host, currency, kind) => {
  * @param {Integer} tEnd - 迄(不含)毫秒時間戳，須大於起
  * @param {Object} [opt={}] - 設定參數
  * @param {Integer} [opt.count=10000] - 單頁筆數(正整數，上限10000即交易所之上限)，給了而無效或讀取拋錯改用預設(opt非一般物件時各鍵視為未給)
+ * @param {Boolean} [opt.debug] - 選項改用預設時是否輸出警告，未給則沿用建立下載器時所給
+ * @param {Function} [opt.funLog] - 警告之輸出函數，未給則沿用建立下載器時所給
  * @param {Function} [getStart=null] - 內部用：回傳來源現存最早成交之時刻之Promise函數(saveTrades以它共用其查詢結果)，未給則各自以getTradesStart查
  * @returns {Promise} resolve回傳 { trades(API之原物件，依回應之次序，不重複), pages }
  */
@@ -240,7 +242,7 @@ let downloadTrades = async (client, host, currency, kind, tStart, tEnd, opt = {}
     needStr('currency', currency)
     needStr('kind', kind)
     let [a, b] = needRange('tStart', tStart, 'tEnd', tEnd)
-    let rd = getOptReader('w-dwdata-deribit downloadTrades', opt)
+    let rd = optReader('w-dwdata-deribit downloadTrades', opt, ['count'], client.log)
     let count = rd.int('count', 10000, { use: 'safe', min: 1, max: 10000 }, 'an integer between 1 and 10000')
     let endInc = b - 1
     let nextDay = tsOfDay(dayOfTs(a)) + DAY //tStart所屬UTC日之次日起點
@@ -250,20 +252,25 @@ let downloadTrades = async (client, host, currency, kind, tStart, tEnd, opt = {}
     let cur = a
     let pages = 0
     while (true) {
-        let res = await client.getResult(`${host}${API_TRADES}`, { currency, kind, start_timestamp: cur, end_timestamp: endInc, count, sorting: 'asc' })
+        let r = await client.getResult(`${host}${API_TRADES}`, { currency, kind, start_timestamp: cur, end_timestamp: endInc, count, sorting: 'asc' })
+        let res = r.result
         pages++
-        if (!res || !Array.isArray(res.trades)) {
-            throw invalidResponse()
+        if (!Array.isArray(res.trades)) {
+            throw invalidResponse(r)
+        }
+        if (res.trades.length > 0 &amp;&amp; !res.trades.some((t) => t &amp;&amp; Number.isFinite(t.timestamp))) { //有回成交而沒有一筆之時刻可用: 來源之格式不符, 不得當成無成交
+            throw invalidResponse(r)
         }
         let fresh = 0
         let last = cur
         for (let t of res.trades) {
-            if (!t || !(t.timestamp >= a &amp;&amp; t.timestamp &lt;= endInc)) {
+            if (!t || !Number.isFinite(t.timestamp) || t.timestamp &lt; a || t.timestamp > endInc) {
                 continue
             }
             last = Math.max(last, t.timestamp)
-            if (!seen.has(t.trade_id)) {
-                seen.add(t.trade_id)
+            let id = String(t.trade_id) //與正規化後之編號同一寫法, 使同一筆之數字與字串編號視為同一
+            if (!seen.has(id)) {
+                seen.add(id)
                 out.push(t)
                 fresh++
             }
@@ -301,17 +308,19 @@ let downloadTrades = async (client, host, currency, kind, tStart, tEnd, opt = {}
 
 //writeDayFile, 寫某日之每日檔: 原子寫入(同資料夾之暫存檔再改名, 占用類錯誤重試, 失敗時清除暫存檔), 寫不成即拋固定訊息之錯誤(無kind, 故saveTrades整個拒絕而不列入failed)
 let writeDayFile = (fp, rows) => {
-    chkFsResult(fsWriteBufferAtomic(fp, zlib.gzipSync(Buffer.from(csvOfTrades(rows), 'utf8'))), 'failed to write the trade file')
+    chkFsResult(fsWriteBufferAtomic(fp, zlib.gzipSync(Buffer.from(csvOfTrades(rows), 'utf8'))), MSG_WRITE)
 }
 
 
 /**
- * 逐日(UTC日)下載並存檔；已有檔之日不重抓(不送請求)；只處理已結束且過了寬限之日(日終 + opt.timeGrace不晚於現在)。
+ * 逐日(UTC日)下載並存檔；已有檔之日不重抓(不送請求，亦不比對內容)；只處理已結束且過了寬限之日(日終 + opt.timeGrace不晚於現在)。
+ * 每日檔之路徑只含日期，故每一組currency、kind須各用一個資料夾：共用時另一組已存之日會被當成已有檔而略過，讀取時亦分不出兩者。
  * 請求失敗之日不寫檔(下次執行再抓，不標註為無數據)。
  * 回空之日：來源現存最早之成交早於該日起點者，「空」是有效之回答，寫出只有欄名之檔；該日早於來源之供應範圍(來源回空而非錯誤)或該日即最早成交所在之日而回空(兩者矛盾)者不寫檔，列入failed(kind為'outOfRange'、httpStatus為null、attempts為0)，其後同樣早於供應範圍之日不再送請求。只在遇到回空之日時多送查詢(每次執行至多成功查1次；查詢失敗者該日照其失敗種類列入，下一個回空之日再查)。
  * 停止本次執行之後續請求：交易所維護(503)或流量限制用盡重試；連續opt.netFailTimes日皆為連線層失敗(連線錯誤、逾時)；未送之日列入failed(kind為'notRequested')。
  * 某日之同一毫秒筆數不小於opt.count而無從分頁者(kind為'pagingLimit')列入failed，不停止本次執行。
  * 每日檔先寫同資料夾之暫存檔再改名，改名遇檔案被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成(磁碟已滿、無權限等)即reject固定訊息'failed to write the trade file'(不帶路徑，錯誤碼設於code)而不列入failed，暫存檔清除(清除時仍被占用者除外)，其後之日期不處理、下次執行再補。
+ * 範圍內各日之檔案位置先於任何請求檢查：位置為資料夾(code為'EISDIR')、連結(指向檔案者視為已有檔，其餘為'EINVAL')、上層為檔案('ENOTDIR')、讀不到狀態(該系統錯誤碼)，或於Windows含保留裝置名或以點、空白結尾之段(無code)者，以同一訊息reject，不下載。
  * 必須參數無效時reject(先於任何連網與寫檔)，訊息為'invalid &lt;名稱>: must be &lt;種類>'，不帶輸入值；opt非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)時reject 'invalid opt: must be a readable object'(因含決定下載範圍之opt.dayEnd)。
  *
  * @async
@@ -320,27 +329,29 @@ let writeDayFile = (fp, rows) => {
  * @param {String} host - 歷史主機
  * @param {String} currency - 幣別，例如'ETH'
  * @param {String} kind - 種類，例如'option'
- * @param {String} fdTrades - 每日檔之資料夾
+ * @param {String} fdTrades - 每日檔之資料夾，每一組currency、kind各用一個，例如'./data/ETH/option'；不得為純空白或含純空白之段
  * @param {String} dayStart - 起日(UTC，'YYYY-MM-DD')
  * @param {Object} [opt={}] - 設定參數
  * @param {String} [opt.dayEnd] - 迄日(含；UTC，'YYYY-MM-DD')，未給為最近一個已完整之日，給了而無效或讀取拋錯即拋(決定下載範圍，不改用預設)
  * @param {Integer} [opt.timeGrace=600000] - 日終後之寬限毫秒數(非負整數，上限2147483647)，給了而無效改用預設
- * @param {Integer} [opt.netFailTimes=3] - 連續此數之日皆為連線層失敗時停止本次執行之後續請求(非負整數)，0代表不停止，給了而無效改用預設
+ * @param {Integer} [opt.netFailTimes=3] - 連續此數之日皆為連線層失敗時停止本次執行之後續請求(0~4294967295之整數)，0代表不停止，給了而無效改用預設；任一日成功或以其他種類失敗即重新計數
  * @param {Integer} [opt.count=10000] - 單頁筆數，見downloadTrades
+ * @param {Boolean} [opt.debug] - 選項改用預設時是否輸出警告，未給則沿用建立下載器時所給
+ * @param {Function} [opt.funLog] - 警告之輸出函數，未給則沿用建立下載器時所給
  * @returns {Promise} resolve回傳 { days(範圍內之日數), saved: [{ day, n, dropped, pages }], skipped(已有檔之日數), failed: [{ day, kind, httpStatus, attempts }], halted(null或停止之原因'maintenance'、'rateLimited'、'network') }
  */
 let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = {}) => {
     needStr('currency', currency)
     needStr('kind', kind)
-    needStr('fdTrades', fdTrades)
+    needPath('fdTrades', fdTrades)
     if (!isday(dayStart)) {
         fail('dayStart', 'a day string in YYYY-MM-DD')
     }
-    let rd = getOptReader('w-dwdata-deribit saveTrades', opt)
+    let rd = optReader('w-dwdata-deribit saveTrades', opt, ['dayEnd', 'timeGrace', 'netFailTimes', 'count'], client.log)
     let dayEnd = rd.strict('dayEnd', null, isday, 'a day string in YYYY-MM-DD')
     let timeGrace = rd.int('timeGrace', 600000, { use: 'timer' }, 'an integer between 0 and 2147483647')
-    let netFailTimes = rd.int('netFailTimes', 3, { use: 'count' }, 'a non-negative integer')
-    let count = rd.read('count') //單頁筆數交downloadTrades檢測
+    let netFailTimes = rd.int('netFailTimes', 3, { use: 'count' }, 'an integer between 0 and 4294967295')
+    let optDl = pickOpt(rd, ['count', 'debug', 'funLog']) //單頁筆數交downloadTrades檢測
     let trace = client.trace
 
     //lastDone, 最近一個已完整之日(其日終 + 寬限不晚於現在): 現在減寬限所在UTC日之前一日
@@ -357,11 +368,18 @@ let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = 
         }
         return start
     }
-    for (let day of getTimeBetween(dayStart, dayLast, 'days')) { //起訖相同回單一日, 起晚於迄回空陣列
+    let days = getTimeBetween(dayStart, dayLast, 'days') //起訖相同回單一日, 起晚於迄回空陣列
+    for (let day of days) { //先於任何請求檢查全部之檔案位置, 免下載後才寫不成
+        let fp = fpOfDay(fdTrades, day)
+        if (!hasFile(fp, MSG_WRITE)) {
+            chkTarget(fp, MSG_WRITE)
+        }
+    }
+    for (let day of days) {
         let t = tsOfDay(day)
         r.days++
         let fp = fpOfDay(fdTrades, day)
-        if (fs.existsSync(fp)) {
+        if (hasFile(fp, MSG_WRITE)) { //輪到該日時再判一次: 其他呼叫可能已於期間存檔
             r.skipped++
             if (trace) {
                 trace('day', { day, state: 'skipped', n: null, kind: null })
@@ -383,7 +401,7 @@ let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = 
             continue
         }
         try {
-            let d = await downloadTrades(client, host, currency, kind, t, t + DAY, { count, debug: rd.debug, funLog: rd.funLog }, getStart)
+            let d = await downloadTrades(client, host, currency, kind, t, t + DAY, optDl, getStart)
             //回空之日: downloadTrades已查得最早成交且確認該日不早於供應範圍(start於此必已查得); 而最早成交即在該日者與回空矛盾(兩次查詢之間該日已移出供應範圍), 不得寫成確實無成交
             if (d.trades.length === 0 &amp;&amp; start >= t) {
                 throw outOfRange()
@@ -428,26 +446,27 @@ let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = 
 
 /**
  * 讀[tStart, tEnd)(毫秒)內之成交(自每日檔；可跨日，供使用端以自己之日界取用)。
- * 範圍內尚無檔之UTC日(含早於來源供應範圍而未寫檔者)列入missingDays(0筆之日有檔，不算缺)；每日檔損毀(欄名不符、欄數不符、時刻欄為空或非數字、無法解壓)者拋錯。
+ * 範圍內尚無檔之UTC日(含早於來源供應範圍而未寫檔者)列入missingDays(0筆之日有檔，不算缺)；每日檔損毀(欄名不符、欄數不符、時刻欄為空、數值欄非十進位之有限數字、無法解壓)者拋錯。
+ * 只有檔案不存在才算缺：位置為資料夾、上層為檔案、讀不到(如無權限)者拋固定訊息'failed to read the trade file'(不帶路徑，錯誤碼設於code，如'EISDIR'、'ENOTDIR'、'EACCES')。
  *
  * @function readTrades
- * @param {String} fdTrades - 每日檔之資料夾
+ * @param {String} fdTrades - 每日檔之資料夾，不得為純空白或含純空白之段
  * @param {Integer} tStart - 起(含)毫秒時間戳
  * @param {Integer} tEnd - 迄(不含)毫秒時間戳，須大於起
  * @returns {Object} 回傳物件 { trades(正規化後，依檔內之次序), missingDays(尚無檔之UTC日字串陣列) }
  */
 let readTrades = (fdTrades, tStart, tEnd) => {
-    needStr('fdTrades', fdTrades)
+    needPath('fdTrades', fdTrades)
     let [a, b] = needRange('tStart', tStart, 'tEnd', tEnd)
     let trades = []
     let missingDays = []
     for (let day of getTimeBetween(dayOfTs(a), dayOfTs(b - 1), 'days')) { //[a, b)所及之UTC日(b > a, 故b − 1不早於a)
         let fp = fpOfDay(fdTrades, day)
-        if (!fs.existsSync(fp)) {
+        if (!hasFile(fp, MSG_READ)) {
             missingDays.push(day)
             continue
         }
-        for (let r of tradesOfCsv(zlib.gunzipSync(fs.readFileSync(fp)).toString('utf8'))) {
+        for (let r of tradesOfCsv(zlib.gunzipSync(readFile(fp, MSG_READ)).toString('utf8'))) {
             if (r.ts >= a &amp;&amp; r.ts &lt; b) {
                 trades.push(r)
             }
@@ -472,7 +491,7 @@ export { COLS, parseInstrument, normalizeTrade, csvOfTrades, tradesOfCsv, dayOfT
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:04:54 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 21:41:13 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

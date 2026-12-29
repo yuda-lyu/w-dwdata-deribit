@@ -1,8 +1,8 @@
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import { readHost, rejectProxy } from './opts.mjs'
-import { makeClient } from './request.mjs'
+import { readHost, rejectProxy, needPath, needRange, pickOpt } from './opts.mjs'
+import { REQUEST_KEYS, makeClient } from './request.mjs'
 import { parseInstrument, downloadTrades, getTradesStart, saveTrades, readTrades } from './trades.mjs'
-import { aggregateTrades, summarizeCells } from './aggregate.mjs'
+import { readCfg, aggregateTrades, aggregateWith, summarizeCells } from './aggregate.mjs'
 import { downloadVolIndex, saveVolIndex } from './volIndex.mjs'
 
 
@@ -10,7 +10,7 @@ import { downloadVolIndex, saveVolIndex } from './volIndex.mjs'
  * 建立Deribit公開行情之下載器(不需金鑰，只送公開之查詢參數)：選擇權逐筆成交之每日檔、彙整為格與每日基本量、隱含波動指數。
  * 同一下載器之並行呼叫共用同一個節流(相鄰兩次請求之起始至少相隔opt.minGapMs)，故可同時對不同日期範圍呼叫saveTrades。
  *
- * 選項檢測：opt須為一般物件(原型為Object.prototype或null)，只讀其自有屬性；opt為undefined、null視為未給，非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)即拋'invalid opt: must be a readable object'(因含決定下載來源之選項)。
+ * 選項檢測：opt須為一般物件(原型為Object.prototype或null)，只讀其自有屬性，每鍵只讀一次；opt為undefined、null視為未給，非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)即拋'invalid opt: must be a readable object'(因含決定下載來源之選項)。
  * 決定下載來源者(hostHistory、hostLive)給了而無效或讀取拋錯即拋(訊息為'invalid opt.<名稱>: must be <種類>'，不帶輸入值)，不改用預設；
  * opt.proxy已移除：給了(非undefined、null)或讀取拋錯即拋'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY'(先於任何連網)。
  * 以Node內建之fetch送出請求；經代理時須設環境變數NODE_USE_ENV_PROXY=1(或啟動參數--use-env-proxy，Node 24)並設HTTPS_PROXY，否則直連。
@@ -21,13 +21,13 @@ import { downloadVolIndex, saveVolIndex } from './volIndex.mjs'
  * @param {String} [opt.hostHistory='https://history.deribit.com'] - 歷史成交之主機(含最近2小時；交易所只供應最近約2年，見getTradesStart)，須為http(s)網址且不帶帳密、查詢與片段
  * @param {String} [opt.hostLive='https://www.deribit.com'] - 波動指數之主機(歷史主機無此端點)，限制同hostHistory
  * @param {Integer} [opt.minGapMs=220] - 相鄰兩次請求之起始最小間隔毫秒數(非負整數，上限2147483647)
- * @param {Integer} [opt.retryTimes=3] - 請求失敗後之重試次數(非負整數)，0代表不重試
+ * @param {Integer} [opt.retryTimes=3] - 請求失敗後之重試次數(0~4294967295之整數)，0代表不重試
  * @param {Integer} [opt.timeRetry=1000] - 第i次重試前等待timeRetry*3^(i-1)毫秒(預設1、3、9秒；非負整數，上限2147483647)，每次等待不超過timeRetryMax
  * @param {Integer} [opt.timeRetryMax=60000] - 每次重試等待之上限毫秒數(非負整數，上限2147483647)
  * @param {Integer} [opt.timeRequest=60000] - 單一請求之逾時毫秒數(正整數，上限2147483647，自送出至收完回應)
  * @param {Function} [opt.onTrace] - 觀察回調(同步、凍結之事件、拋錯與回傳之rejection皆忽略)，事件：{ type: 'throttle', wait }(節流而等待)、{ type: 'attempt', attempt, kind, httpStatus }(每次請求後)、{ type: 'retry', attempt, wait, kind }(重試前之等待)、{ type: 'day', day, state, n, kind }(saveTrades處理完一日，state為'skipped'、'saved'、'failed'、'notRequested')、{ type: 'halt', day, reason }(saveTrades停止本次執行之後續請求)
- * @param {Boolean} [opt.debug=false] - 是否於非預期之選項改用預設時輸出警告
- * @param {Function} [opt.funLog] - 警告之輸出函數，未給則為console.warn
+ * @param {Boolean} [opt.debug=false] - 是否於非預期之選項改用預設時輸出警告(每個行程對每個函數與鍵警告一次)；downloadTrades、saveTrades於呼叫時未給者沿用此值
+ * @param {Function} [opt.funLog] - 警告之輸出函數，未給則為console.warn；downloadTrades、saveTrades於呼叫時未給者沿用此值
  * @returns {Object} 回傳物件 { downloadTrades, getTradesStart, saveTrades, readTrades, summarizeRange, aggregateTrades, summarizeCells, parseInstrument, downloadVolIndex, saveVolIndex, stats }，stats為 { requests }(本下載器累計送出之請求數)
  * @example
  *
@@ -55,14 +55,15 @@ import { downloadVolIndex, saveVolIndex } from './volIndex.mjs'
  *
  */
 let WDwdataDeribit = (opt = {}) => {
-    let rd = getOptReader('w-dwdata-deribit', opt)
+    let keys = [...REQUEST_KEYS, 'debug', 'funLog'] //交請求端者
+    let rd = getOptReader('w-dwdata-deribit', opt, { keys: ['hostHistory', 'hostLive', 'proxy', ...keys] })
     let hostHistory = readHost(rd, 'hostHistory', 'https://history.deribit.com')
     let hostLive = readHost(rd, 'hostLive', 'https://www.deribit.com')
     rejectProxy(rd)
-    let client = makeClient(opt)
+    let client = makeClient(pickOpt(rd, keys))
 
     /**
-     * 以使用端之日界取用：[tStart, tEnd)內之成交(自每日檔) → 格 → 基本量；範圍內有尚未下載之UTC日者complete為false。
+     * 以使用端之日界取用：[tStart, tEnd)內之成交(自每日檔) → 格 → 基本量；範圍內有尚未下載之UTC日者complete為false。口徑選項先於讀檔檢查。
      *
      * @function summarizeRange
      * @param {String} fdTrades - 每日檔之資料夾
@@ -72,8 +73,11 @@ let WDwdataDeribit = (opt = {}) => {
      * @returns {Object} 回傳物件 { complete, missingDays, n, skipped, cells, summary }，n、skipped、cells見aggregateTrades，summary見summarizeCells
      */
     let summarizeRange = (fdTrades, tStart, tEnd, optAgg = {}) => {
+        needPath('fdTrades', fdTrades)
+        needRange('tStart', tStart, 'tEnd', tEnd)
+        let cfg = readCfg(optAgg)
         let r = readTrades(fdTrades, tStart, tEnd)
-        let g = aggregateTrades(r.trades, optAgg)
+        let g = aggregateWith(r.trades, cfg)
         return { complete: r.missingDays.length === 0, missingDays: r.missingDays, n: g.n, skipped: g.skipped, cells: g.cells, summary: summarizeCells(g.cells) }
     }
 

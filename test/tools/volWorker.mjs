@@ -41,7 +41,7 @@ fs.renameSync = (...args) => {
 
 //pts, 兩方之內容相異(value)
 let pts = Array.from({ length: 50 }, (_, k) => [k * 3600000, value, value + 0.5, value - 0.5, value + k / 100])
-let client = { getResult: async () => ({ data: pts, continuation: null }) }
+let client = { getResult: async () => ({ result: { data: pts, continuation: null }, httpStatus: 200, attempts: 1 }) }
 
 let codes = []
 let numOk = 0

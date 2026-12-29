@@ -1,3 +1,5 @@
+import chkPath from 'wsemi/src/chkPath.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 
@@ -5,6 +7,38 @@ import isenum from 'wsemi/src/isenum.mjs'
 //本檔為輸入參數之檢測輔助(內部使用): opt之逐鍵讀取一律經wsemi之getOptReader(只讀一般物件之自有屬性、每鍵只取一次)，
 //執行參數以rd、rd.int讀(給了而無效或讀取拋錯改用預設，opt.debug為true時警告)；決定資料口徑、下載來源之選項以rd.strict讀(給了而無效或讀取拋錯即拋，opt非一般物件即拋'invalid opt: must be a readable object')；
 //必須參數(位置參數)給了而無效即拋(fail-closed)，訊息為'invalid <名稱>: must be <種類>'，不帶輸入值；已移除之opt.proxy(網路出口)給了或讀取拋錯即拋固定訊息
+
+
+//pickOpt, 自讀取器取出指定之鍵, 寫入init而成交給下層之選項物件(值取自讀取器之快取, 不再讀原opt, 故每鍵只讀一次)
+//未給之鍵不帶; 讀取拋錯之鍵帶為會拋錯之存取器, 使下層之警告與直接收到原opt時相同
+let pickOpt = (rd, keys, init = {}) => {
+    for (let k of keys) {
+        let s = rd.status(k)
+        if (s === 'given') {
+            init[k] = rd.read(k)
+        }
+        else if (s === 'unreadable') {
+            Object.defineProperty(init, k, {
+                enumerable: true,
+                get() {
+                    throw new Error(`invalid opt.${k}: must be a readable value`)
+                },
+            })
+        }
+    }
+    return init
+}
+
+
+//optReader, 呼叫時之選項之讀取器(只用於有執行參數之函數): 依序讀keys、debug、funLog各一次; 呼叫時未給debug、funLog者沿用log(建立下載器時所給), 給了以呼叫時為準
+let optReader = (tag, opt, keys, log) => {
+    let all = [...keys, 'debug', 'funLog']
+    let rd = getOptReader(tag, opt, { keys: all })
+    if (rd.opt !== 'object') { //未給者各鍵用預設而無警告; 非一般物件者由rd.strict拒收
+        return rd
+    }
+    return getOptReader(tag, pickOpt(rd, all, { ...log }), { keys: all })
+}
 
 
 //toNum, 已通過iseint或isenum檢測之值轉為數值(數字字串去頭尾空白後轉換，其後一律使用轉換值；-0以0計)
@@ -30,6 +64,17 @@ let isStr = (v) => {
 let needStr = (name, v) => {
     if (!isStr(v)) {
         fail(name, 'a non-empty string')
+    }
+    return v
+}
+
+
+//needPath, 必須參數: 檔案或資料夾之路徑(非空字串, 且不為純空白、不含純空白之段: 多為組路徑時之變數為空白所致, 建出之項目於Windows上其他程式開不了也刪不掉)
+let needPath = (name, v) => {
+    needStr(name, v)
+    let msg = chkPath(v, name, { nonBlank: true })
+    if (msg !== '') {
+        throw new Error(msg)
     }
     return v
 }
@@ -94,4 +139,4 @@ let rejectProxy = (rd) => {
 let isPosNum = (v) => isenum(v, { gt: 0 })
 
 
-export { toNum, fail, isStr, needStr, needTs, needRange, parseHost, readHost, rejectProxy, isPosNum }
+export { pickOpt, optReader, toNum, fail, isStr, needStr, needPath, needTs, needRange, parseHost, readHost, rejectProxy, isPosNum }

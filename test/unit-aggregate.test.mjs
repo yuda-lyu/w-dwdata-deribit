@@ -316,4 +316,57 @@ describe('unit-aggregate', function() {
         assert.strictEqual(cellKeyOf(mk('ETH-9JUN23-1-P', 'sell', 2, 0.01, 60)), 'PS|0|3')
         assert.strictEqual(aggregateTrades([mk('ETH-9JUN23-0-C', 'buy', 2, 0.01, 60)]).skipped, 1)
     })
+
+    it('A12 tradesOfCsv: 時刻與其餘數值欄同一判準(十進位之有限數字), 不合者為檔案損毀; 時刻以外者空字串為null; 寫出之值讀回相同', function() {
+        let head = 'ts,id,name,dir,amount,price,iv,index,mark'
+        let cols = head.split(',')
+        let good = { ts: '1', id: 'ETH-1', name: 'ETH-9JUN23-1850-P', dir: 'buy', amount: '2', price: '3', iv: '4', index: '5', mark: '6' }
+        let text = (o) => `${head}\n${cols.map((k) => ({ ...good, ...o })[k]).join(',')}\n`
+        let nums = ['ts', 'amount', 'price', 'iv', 'index', 'mark']
+        for (let k of nums) {
+            for (let v of [' ', '0x10', '0b11', '0o7', 'abc', 'NaN', 'Infinity', '1e400', '1_000', 'null']) {
+                assert.throws(() => tradesOfCsv(text({ [k]: v })), (e) => e.message === 'invalid trade file: unexpected row', `${k}欄「${v}」應拋`)
+            }
+            for (let [v, want] of [['0', 0], ['-1.5', -1.5], ['1e-7', 1e-7], ['1e+21', 1e21], ['5e-324', 5e-324]]) {
+                assert.strictEqual(tradesOfCsv(text({ [k]: v }))[0][k], want, `${k}欄「${v}」`)
+            }
+            if (k !== 'ts') {
+                assert.strictEqual(tradesOfCsv(text({ [k]: '' }))[0][k], null, `${k}欄為空字串應為null`)
+            }
+        }
+
+        //寫出之值(含極大、極小、指數寫法與null)讀回相同
+        let vals = [0, 1, 0.1 + 0.2, 1e21, 1.7976931348623157e308, 5e-324, 2.2250738585072014e-308, 123456789012345680000, -1e-7, null]
+        let rows = vals.map((v, i) => ({ ts: i + 1, id: `E${i}`, name: 'ETH-9JUN23-1850-P', dir: i % 2 ? 'buy' : null, amount: v, price: v, iv: v, index: v, mark: v }))
+        assert.deepStrictEqual(tradesOfCsv(csvOfTrades(rows)), rows)
+
+        //換行為CRLF或帶BOM者照舊視為損毀(本套件不寫出此二種)
+        assert.throws(() => tradesOfCsv(text({}).replace(/\n/g, '\r\n')), (e) => e.message === 'invalid trade file: unexpected header')
+        assert.throws(() => tradesOfCsv(`\u{feff}${text({})}`), (e) => e.message === 'invalid trade file: unexpected header')
+    })
+
+    it('A13 cellKeyOf之std: 價平之標準化價性恆為0, 分母極小而下溢為0時亦同; 非價平者依正負歸最外級', function() {
+        let expiry = Date.UTC(2023, 5, 9, 8)
+        let key = (o, opt) => cellKeyOf({ ...mk('ETH-9JUN23-2000-C', 'buy', 1, 0.01, 60), ts: expiry, ...o }, { moneyness: 'std', ...opt })
+        assert.strictEqual(key({}, {}), 'CB|4|0')
+        for (let [o, opt] of [[{ iv: 5e-324 }, {}], [{}, { minDte: 1e-322 }], [{ iv: 5e-324, ts }, {}]]) {
+            assert.strictEqual(key(o, opt).split('|')[1], '4', `價平應歸第4級 ${JSON.stringify([o, opt])}`)
+            assert.strictEqual(key({ ...o, index: 1999 }, opt).split('|')[1], '8', '價在指數價之上應歸最高級')
+            assert.strictEqual(key({ ...o, index: 2001 }, opt).split('|')[1], '0', '價在指數價之下應歸最低級')
+        }
+    })
+
+    it('A14 summarizeCells: 格之值有空洞者拒收(陣列方法會略過空洞), 第5項(筆數)不檢查', function() {
+        let bad = (c) => assert.throws(() => summarizeCells({ 'CB|4|4': c }), (e) => e.message === 'invalid cells: must be an object of cells')
+        for (let i = 0; i < 4; i++) {
+            let c = [5, 1, 300, 5, 1]
+            delete c[i]
+            bad(c)
+            bad([5, 1, 300, 5, 1].slice(0, i))
+        }
+        bad(new Array(4))
+        let c = [5, 1, 300, 5, 1]
+        delete c[4]
+        assert.ok(summarizeCells({ 'CB|4|4': c }).total === 5 && summarizeCells({ 'CB|4|4': [5, 1, 300, 5] }).atmIv === 60, '第5項為空洞或未給應可')
+    })
 })

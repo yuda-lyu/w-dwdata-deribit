@@ -7,7 +7,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WDwdataDeribit from '../src/WDwdataDeribit.mjs'
 import { makeClient, classifyResult } from '../src/request.mjs'
 import timers from '../src/timers.mjs'
-import { installFakeClock } from './tools/fakeClock.mjs'
+import { installFakeClock, limitReads } from './tools/fakeClock.mjs'
 import { startServer, sendJson, withNoProxy } from './tools/fakeServer.mjs'
 
 
@@ -90,7 +90,7 @@ describe('api-request', function() {
         let c = makeClient({ minGapMs: 0, onTrace: (e) => evs.push(e) })
         plan(503, 503)
         let r = await c.getResult(url(), { a: 1 })
-        assert.deepStrictEqual(r, { v: 1 })
+        assert.deepStrictEqual(r, { result: { v: 1 }, httpStatus: 200, attempts: 3 })
         assert.deepStrictEqual(kinds(evs), [[1, 'maintenance', 503], [2, 'maintenance', 503], [3, 'ok', 200]])
         assert.deepStrictEqual(waits(evs), [[1, 1000, 'maintenance'], [2, 3000, 'maintenance']])
         assert.deepStrictEqual(fc.sleeps, [1000, 3000])
@@ -147,13 +147,13 @@ describe('api-request', function() {
         let evs = []
         let c2 = makeClient({ minGapMs: 0, onTrace: (e) => evs.push(e) })
         plan(429)
-        assert.deepStrictEqual(await c2.getResult(url(), {}), { v: 1 })
+        assert.deepStrictEqual((await c2.getResult(url(), {})).result, { v: 1 })
         assert.deepStrictEqual(kinds(evs), [[1, 'rateLimited', 429], [2, 'ok', 200]])
 
         //HTTP 200而為流量限制之錯誤代碼10028: 視為rateLimited並重試
         evs.length = 0
         S.plan.push((req, res) => sendJson(res, 200, ERR(10028)))
-        assert.deepStrictEqual(await c2.getResult(url(), {}), { v: 1 })
+        assert.deepStrictEqual((await c2.getResult(url(), {})).result, { v: 1 })
         assert.deepStrictEqual(kinds(evs), [[1, 'rateLimited', 200], [2, 'ok', 200]])
 
         //500: 重試; HTTP 200之HTML頁面(如代理之頁面): 重試
@@ -163,7 +163,7 @@ describe('api-request', function() {
             res.writeHead(200, { 'Content-Type': 'text/html' })
             res.end('<html>proxy page</html>')
         })
-        assert.deepStrictEqual(await c2.getResult(url(), {}), { v: 1 })
+        assert.deepStrictEqual((await c2.getResult(url(), {})).result, { v: 1 })
         assert.deepStrictEqual(kinds(evs), [[1, 'httpError', 500], [2, 'invalidResponse', 200], [3, 'ok', 200]])
 
         //重試用盡之invalidResponse: 失敗物件之kind
@@ -193,6 +193,11 @@ describe('api-request', function() {
         assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait).sort((a, b) => a - b), [300, 600])
         assert.ok(c2.stats.requests === 3, '請求數不符')
 
+        //其後再並行兩次: 事件之wait為各呼叫自呼叫時起之等待量(後一個含等前一個之時間), 不是輪到時才起算
+        evs.length = 0
+        await Promise.all([c2.getResult(url(), {}), c2.getResult(url(), {})])
+        assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait).sort((a, b) => a - b), [300, 600])
+
         //minGapMs為0 ⇒ 不節流; 各請求端獨立
         evs.length = 0
         let c3 = makeClient({ minGapMs: 0, onTrace: (e) => evs.push(e) })
@@ -220,7 +225,7 @@ describe('api-request', function() {
         await assert.rejects(() => c.getResult(url(), {}), (e) => e.attempts === 4)
         assert.deepStrictEqual(waits(evs).map((x) => x[1]), [1000, 3000, 9000])
         assert.ok(msgs.length === 4 && msgs.every((m) => m.startsWith('[w-dwdata-deribit request] invalid opt.') && !m.includes(secret)), `警告不符 ${JSON.stringify(msgs)}`)
-        assert.ok(msgs.some((m) => m.includes('invalid opt.retryTimes: must be a non-negative integer, using default 3')), '警告之內容不符')
+        assert.ok(msgs.some((m) => m.includes('invalid opt.retryTimes: must be an integer between 0 and 4294967295, using default 3')), '警告之內容不符')
 
         //數字字串(含頭尾空白)轉為數值: retryTimes '1' ⇒ 共2次嘗試; timeRetry ' 5 ' ⇒ 等待5
         let evs2 = []
@@ -279,7 +284,7 @@ describe('api-request', function() {
         S.plan = []
         plan(503, 503, 503, 503)
         await assert.rejects(() => c5.getResult(url(), {}), (e) => e.attempts === 4)
-        assert.deepStrictEqual(info, [['[w-dwdata-deribit request] invalid opt.retryTimes: must be a non-negative integer, using default 3', 'unreadable']])
+        assert.deepStrictEqual(info, [['[w-dwdata-deribit request] invalid opt.retryTimes: must be an integer between 0 and 4294967295, using default 3', 'unreadable']])
     })
 
     it('Q7 onTrace: 事件凍結、回調拋錯或回傳rejection皆不影響請求、未給或非函數時照常運作', async function() {
@@ -297,21 +302,21 @@ describe('api-request', function() {
         }
         let c2 = makeClient({ minGapMs: 0, onTrace: thrower })
         plan(503)
-        assert.deepStrictEqual(await c2.getResult(url(), {}), { v: 1 })
+        assert.deepStrictEqual((await c2.getResult(url(), {})).result, { v: 1 })
 
         //回調回傳rejection: 不產生未處理之rejection
         let un = []
         let h = (err) => un.push(err)
         process.on('unhandledRejection', h)
         let c3 = makeClient({ minGapMs: 0, onTrace: () => Promise.reject(new Error('x')) })
-        assert.deepStrictEqual(await c3.getResult(url(), {}), { v: 1 })
+        assert.deepStrictEqual((await c3.getResult(url(), {})).result, { v: 1 })
         await new Promise((resolve) => setImmediate(resolve))
         process.off('unhandledRejection', h)
         assert.ok(un.length === 0, '回調之rejection應被忽略')
 
         //未給或非函數
-        assert.deepStrictEqual(await makeClient({ minGapMs: 0 }).getResult(url(), {}), { v: 1 })
-        assert.deepStrictEqual(await makeClient({ minGapMs: 0, onTrace: 'x' }).getResult(url(), {}), { v: 1 })
+        assert.deepStrictEqual((await makeClient({ minGapMs: 0 }).getResult(url(), {})).result, { v: 1 })
+        assert.deepStrictEqual((await makeClient({ minGapMs: 0, onTrace: 'x' }).getResult(url(), {})).result, { v: 1 })
     })
 
     it('Q8 逾時: 單一請求超過timeRequest即中止並分類為timeout(重試); 以伺服器已收到請求為同步點, 於假時鐘觸發逾時, 不以實際延時', async function() {
@@ -368,7 +373,7 @@ describe('api-request', function() {
 
         //請求成功時取消逾時之計時器
         let c2 = makeClient({ minGapMs: 0 })
-        assert.deepStrictEqual(await c2.getResult(url(), {}), { v: 1 })
+        assert.deepStrictEqual((await c2.getResult(url(), {})).result, { v: 1 })
         assert.ok(fc.pendingTimeouts() === 0, '成功後不應殘留逾時之計時器')
     })
 
@@ -552,7 +557,7 @@ describe('api-request', function() {
         }
         for (let [label, step] of [['bom', raw(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), body]))], ['gzip', raw(zlib.gzipSync(body), { 'Content-Encoding': 'gzip' })], ['br', raw(zlib.brotliCompressSync(body), { 'Content-Encoding': 'br' })]]) {
             S.plan.push(step)
-            assert.deepStrictEqual(await c.getResult(url(), {}), { s: '中' }, `${label}之解析不符`)
+            assert.deepStrictEqual((await c.getResult(url(), {})).result, { s: '中' }, `${label}之解析不符`)
         }
 
         //非JSON或空本體: 2xx為invalidResponse, 其餘依狀態
@@ -613,7 +618,7 @@ describe('api-request', function() {
         S.plan.push((req, res) => sendJson(res, 429, ERR(10028), { 'Retry-After': '120' }))
         S.plan.push((req, res) => sendJson(res, 503, ERR(13028), { 'Retry-After': '30' }))
         S.plan.push((req, res) => sendJson(res, 429, ERR(10028), { 'Retry-After': 'Wed, 21 Oct 2099 07:28:00 GMT' }))
-        assert.deepStrictEqual(await c.getResult(url(), {}), { v: 1 })
+        assert.deepStrictEqual((await c.getResult(url(), {})).result, { v: 1 })
         assert.deepStrictEqual(waits(evs), [[1, 1000, 'rateLimited'], [2, 3000, 'maintenance'], [3, 9000, 'rateLimited']])
         assert.deepStrictEqual(fc.sleeps, [1000, 3000, 9000])
     })
@@ -645,5 +650,196 @@ describe('api-request', function() {
         await makeClient({ minGapMs: 0 }).getResult(url(), { currency: 'a\'b' })
         assert.strictEqual(srv.requests[0].url, '/api/v2/public/x?currency=a%27b')
         assert.strictEqual(new URL(srv.requests[0].url, srv.host).searchParams.get('currency'), 'a\'b')
+    })
+
+    //stall, 會停頓之時鐘(替換假時鐘之mono與sleep): 每次推進至最早到期者之後另停頓late()毫秒, 其間到期者一併喚醒(真實之計時器於事件迴圈停頓後即如此)
+    //fetch以替身記錄各次請求實際起始之時刻與編號; 回傳 { now, starts, wait(ms), restore }
+    let stall = (late) => {
+        let t = 0
+        let seq = 0
+        let list = []
+        let running = false
+        let origFetch = globalThis.fetch
+        let starts = []
+        let mono = limitReads(() => t)
+        let pump = () => {
+            if (running || list.length === 0) {
+                return
+            }
+            running = true
+            setImmediate(() => {
+                running = false
+                mono.reset()
+                list.sort((a, b) => a.at - b.at || a.seq - b.seq)
+                t = Math.max(t, list[0].at) + late()
+                for (let x of list.filter((v) => v.at <= t)) {
+                    x.resolve()
+                }
+                list = list.filter((v) => v.at > t)
+                pump()
+            })
+        }
+        let wait = (ms) => new Promise((resolve) => {
+            list.push({ at: t + ms, seq: seq++, resolve })
+            pump()
+        })
+        timers.mono = mono
+        timers.sleep = wait
+        globalThis.fetch = async (u) => {
+            starts.push([Number(new URL(u).searchParams.get('i')), t])
+            return { status: 200, text: async () => '{"result":1}' }
+        }
+        return {
+            now: () => t,
+            starts,
+            wait,
+            restore: () => {
+                globalThis.fetch = origFetch
+            },
+        }
+    }
+
+    it('Q19 節流: 事件迴圈停頓使多個等待同時到期, 或計時器晚醒時, 任兩次相鄰起始仍至少相隔minGapMs; 依呼叫次序起始; 不足而再等者另送throttle', async function() {
+
+        //3個並行呼叫, 等待期間停頓至1000: 第2個即起始, 第3個須再等220(依各自到期即送者為 [0, 1000, 1000])
+        let first = true
+        let ck = stall(() => {
+            let ms = first ? 780 : 0
+            first = false
+            return ms
+        })
+        try {
+            let evs = []
+            let c = makeClient({ onTrace: (e) => evs.push(e) })
+            await Promise.all([0, 1, 2].map((i) => c.getResult(url(), { i })))
+            assert.deepStrictEqual(ck.starts, [[0, 0], [1, 1000], [2, 1220]])
+            assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait), [220, 440, 220])
+        }
+        finally {
+            ck.restore()
+        }
+
+        //依序呼叫而前一次晚醒30毫秒: 下一次自實際起始(250)算起, 只等1次170, 不是先等到預約之時刻再補等
+        let lates = [0, 30, 0, 0]
+        ck = stall(() => lates.shift())
+        try {
+            let evs = []
+            let c = makeClient({ onTrace: (e) => evs.push(e) })
+            await c.getResult(url(), { i: 0 })
+            await ck.wait(100)
+            await c.getResult(url(), { i: 1 })
+            await ck.wait(50)
+            await c.getResult(url(), { i: 2 })
+            assert.deepStrictEqual(ck.starts, [[0, 0], [1, 250], [2, 470]])
+            assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait), [120, 170])
+        }
+        finally {
+            ck.restore()
+        }
+
+        //隨機停頓(固定種子) × 並行數 × 間隔 × 呼叫時刻
+        let seed = 1793
+        let rnd = () => {
+            seed = (seed * 48271) % 2147483647
+            return seed / 2147483647
+        }
+        for (let gap of [1, 7, 220]) {
+            for (let num of [2, 5, 12]) {
+                for (let k = 0; k < 15; k++) {
+                    ck = stall(() => (rnd() < 0.5 ? 0 : Math.floor(rnd() * gap * 6)))
+                    try {
+                        let c = makeClient({ minGapMs: gap })
+                        let order = []
+                        await Promise.all(Array.from({ length: num }, async (_, i) => {
+                            if (rnd() < 0.5) {
+                                await ck.wait(Math.floor(rnd() * gap * 4))
+                            }
+                            order.push(i)
+                            await c.getResult(url(), { i })
+                        }))
+                        let label = `間隔${gap} 並行${num} 第${k}組 ${JSON.stringify(ck.starts)}`
+                        assert.deepStrictEqual(ck.starts.map((x) => x[0]), order, `應依呼叫次序起始: ${label}`)
+                        for (let i = 1; i < num; i++) {
+                            assert.ok(ck.starts[i][1] - ck.starts[i - 1][1] >= gap, `相鄰起始之間隔不足: ${label}`)
+                        }
+                    }
+                    finally {
+                        ck.restore()
+                    }
+                }
+            }
+        }
+    })
+
+    it('Q20 節流: 單調時鐘帶小數時, 事件之wait為實際之差, 交計時器者進位為整數毫秒(計時器捨去小數, 不進位即早醒)', async function() {
+        let evs = []
+        let c = makeClient({ onTrace: (e) => evs.push(e) })
+        let t = 0
+        let sleeps = []
+        timers.mono = limitReads(() => t)
+        timers.sleep = async (ms) => {
+            sleeps.push(ms)
+            t += ms
+        }
+        await c.getResult(url(), {})
+        t = 0.25
+        await c.getResult(url(), {})
+        assert.deepStrictEqual(sleeps, [220])
+        assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait), [219.75])
+    })
+
+    it('Q21 重試等待: 重試逾647次(次方溢位)時仍為有限值: timeRetry為0者一律0, 其餘為timeRetryMax', async function() {
+        let origFetch = globalThis.fetch
+        try {
+            globalThis.fetch = async () => ({ status: 503, text: async () => '{"error":{"code":13028}}' })
+            for (let [timeRetry, first, last] of [[0, 0, 0], [2, 2, 60000]]) {
+                let evs = []
+                let c = makeClient({ minGapMs: 0, timeRetry, retryTimes: 650, onTrace: (e) => evs.push(e) })
+                await assert.rejects(() => c.getResult(url(), {}), (e) => e.attempts === 651)
+                let ws = waits(evs).map((x) => x[1])
+                assert.ok(ws.length === 650 && ws.every((w) => Number.isFinite(w)) && ws[0] === first && ws[647] === last && ws[649] === last, `timeRetry為${timeRetry}之等待 ${ws.slice(-3)}`)
+            }
+        }
+        finally {
+            globalThis.fetch = origFetch
+        }
+    })
+
+    it('Q22 節流: 時鐘被換掉而讀值早於上次起始時(單調時鐘不會發生; 測試中途還原假時鐘時會)不反覆等待, 請求照常送出', async function() {
+        let c = makeClient({})
+        let t = 5e12
+        let n = 0
+        timers.mono = limitReads(() => t)
+        timers.sleep = async (ms) => { //逾計時器上限之等待約1毫秒即醒
+            n++
+            if (n > 3) {
+                throw new Error('反覆等待')
+            }
+            t += ms > 2147483647 ? 1 : ms
+        }
+        await c.getResult(url(), {})
+        t = 7
+        await c.getResult(url(), {})
+        await c.getResult(url(), {})
+        assert.strictEqual(srv.requests.length, 3)
+    })
+
+    it('Q23 選項: 請求端直接收到之選項亦每鍵只讀一次, 業務鍵依序而debug、funLog最後(有無效之鍵而須警告時亦同)', function() {
+        let order = []
+        let msgs = []
+        let opt = {}
+        for (let [k, v] of Object.entries({ funLog: (msg) => msgs.push(msg), debug: true, onTrace: () => {}, timeRequest: 5000, timeRetryMax: 5, timeRetry: 5, retryTimes: 1, minGapMs: -1 })) {
+            Object.defineProperty(opt, k, {
+                enumerable: true,
+                get() {
+                    order.push(k)
+                    return v
+                },
+            })
+        }
+        getOptReader.resetWarned()
+        makeClient(opt)
+        assert.deepStrictEqual(order, ['minGapMs', 'retryTimes', 'timeRetry', 'timeRetryMax', 'timeRequest', 'onTrace', 'debug', 'funLog'])
+        assert.strictEqual(msgs.length, 1)
     })
 })

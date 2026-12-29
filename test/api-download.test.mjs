@@ -59,7 +59,7 @@ describe('api-download', function() {
     let fc = null
     let S = null
     let resetS = () => {
-        S = { early: true, startPlan: null, dayPlan: null, emptyDays: new Set(), fill: false, failPlan: [], badDays: new Set(), netDays: new Set(), limitDays: new Set(), errDays: new Set(), shapeDays: new Set(), junk: false, maxPts: 50, extra: false, overlap: false, stuck: false, contExact: false }
+        S = { early: true, startPlan: null, dayPlan: null, emptyDays: new Set(), fill: false, failPlan: [], badDays: new Set(), netDays: new Set(), limitDays: new Set(), errDays: new Set(), shapeDays: new Set(), junk: false, maxPts: 50, extra: false, overlap: false, stuck: false, contExact: false, volPlan: null }
     }
     let dayOf = (ms) => new Date(ms).toISOString().slice(0, 10)
     let tradeQs = () => srv.requests.filter((r) => r.url.includes('get_last_trades')).map((r) => new URL(r.url, 'http://127.0.0.1').searchParams)
@@ -121,6 +121,9 @@ describe('api-download', function() {
                     page = [{ timestamp: page[0].timestamp, instrument_name: 'ETH-8MAR24-3000-P' }, ...page]
                 }
                 return send(200, { jsonrpc: '2.0', result: { trades: page, has_more: all.length > count } })
+            }
+            if (u.pathname === '/api/v2/public/get_volatility_index_data' && S.volPlan) {
+                return S.volPlan(send)
             }
             if (u.pathname === '/api/v2/public/get_volatility_index_data') {
                 let all = DVOL.filter((p) => p[0] >= a && p[0] <= b)
@@ -1216,5 +1219,428 @@ describe('api-download', function() {
         assert.ok(codes.every(isBusy) && rs.some((x) => x.numOk > 0), `其餘失敗只容許占用類 ${codes}`) //兩方互搶同一目標仍可能於重試用盡時失敗, 不斷言0次失敗
         assert.ok(rs.map((x) => x.text).includes(fs.readFileSync(fp, 'utf8')), '內容應為其中一方之完整內容')
         assert.deepStrictEqual(filesIn(fd), ['v.csv'], '不應殘留暫存檔')
+    })
+
+    //spy, 以存取器提供各鍵之選項, 讀取之次序記於order; 值為Error者讀取即拋
+    let spy = (o, order) => {
+        let r = {}
+        for (let [k, v] of Object.entries(o)) {
+            Object.defineProperty(r, k, {
+                enumerable: true,
+                get() {
+                    order.push(k)
+                    if (v instanceof Error) {
+                        throw v
+                    }
+                    return v
+                },
+            })
+        }
+        return r
+    }
+
+    it('D20 選項每鍵只讀一次: 建立下載器與各函數皆於入口依序讀業務鍵, debug、funLog最後(dspec 輸入參數之檢測機制 §4 V11)', async function() {
+        let log = { funLog: () => {}, debug: true }
+        let order = []
+        let evs = []
+        let wdd = WDwdataDeribit(spy({ ...log, onTrace: (e) => evs.push(e), timeRequest: 5000, timeRetryMax: 5, timeRetry: 5, retryTimes: 1, minGapMs: 0, proxy: undefined, hostLive: host, hostHistory: host }, order))
+        let want = ['hostHistory', 'hostLive', 'proxy', 'minGapMs', 'retryTimes', 'timeRetry', 'timeRetryMax', 'timeRequest', 'onTrace', 'debug', 'funLog']
+        assert.deepStrictEqual(order, want)
+
+        //各函數; 亦不再讀建立時之選項
+        let fd = fresh('D20')
+        let fp = path.join(FD, 'D20.csv')
+        let calls = [
+            [['count'], { count: 100 }, (o) => wdd.downloadTrades('ETH', 'option', D1, D1 + DAY, o)],
+            [['dayEnd', 'timeGrace', 'netFailTimes', 'count'], { count: 100, netFailTimes: 1, timeGrace: 5, dayEnd: '2024-03-01' }, (o) => wdd.saveTrades('ETH', 'option', fd, '2024-03-01', o)],
+            [['moneyness', 'priceInCoin', 'minDte'], { minDte: 1, priceInCoin: true, moneyness: 'std' }, (o) => wdd.aggregateTrades([], o)],
+            [['moneyness', 'priceInCoin', 'minDte'], { minDte: 1, priceInCoin: true, moneyness: 'std' }, (o) => wdd.summarizeRange(fd, D1, D1 + DAY, o)],
+            [['resolution'], { resolution: 60 }, (o) => wdd.downloadVolIndex('ETH', D1, D1 + H, o)],
+            [['resolution'], { resolution: 60 }, (o) => wdd.saveVolIndex('ETH', fp, D1, D1 + H, o)],
+        ]
+        for (let i = 0; i < calls.length; i++) {
+            let [keys, opt, f] = calls[i]
+            order.length = 0
+            let od = []
+            await f(spy({ ...log, ...opt }, od))
+            assert.deepStrictEqual(od, [...keys, 'debug', 'funLog'], `第${i}個函數之讀取次序`)
+            assert.deepStrictEqual(order, [], `第${i}個函數不應再讀建立時之選項`)
+        }
+        assert.ok(evs.some((e) => e.type === 'attempt') && evs.some((e) => e.type === 'day'), '讀到之onTrace應生效')
+
+        //不可列舉之自有屬性與讀取拋錯之鍵照舊: 前者生效, 後者改用預設並警告
+        let opt = Object.defineProperty({ minGapMs: 0, hostHistory: host }, 'onTrace', { value: (e) => evs.push(e), enumerable: false })
+        evs.length = 0
+        await WDwdataDeribit(opt).getTradesStart('ETH', 'option')
+        assert.deepStrictEqual(evs.map((e) => e.type), ['attempt'])
+        let info = []
+        WDwdataDeribit(spy({ timeRetry: new Error('sec-ret-val'), debug: true, funLog: (m, o) => info.push([m, o.reason]) }, []))
+        assert.deepStrictEqual(info, [['[w-dwdata-deribit request] invalid opt.timeRetry: must be an integer between 0 and 2147483647, using default 1000', 'unreadable']])
+    })
+
+    it('D21 警告: 呼叫時未給debug、funLog者沿用建立下載器時所給, 給了以呼叫時為準; count讀取拋錯時saveTrades與downloadTrades之警告相同', async function() {
+        let msgCount = '[w-dwdata-deribit downloadTrades] invalid opt.count: must be an integer between 1 and 10000, using default 10000'
+        let msgGrace = '[w-dwdata-deribit saveTrades] invalid opt.timeGrace: must be an integer between 0 and 2147483647, using default 600000'
+        let msgNet = '[w-dwdata-deribit saveTrades] invalid opt.netFailTimes: must be an integer between 0 and 4294967295, using default 3'
+        let n = 0
+        //run, 以ctor建立、以call呼叫兩函數; 回傳各出口(A為建立時之funLog, B為呼叫時之funLog, W為console.warn)收到之訊息
+        let run = async (ctor, call) => {
+            let got = { A: [], B: [], W: [] }
+            let pick = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v === 'A' || v === 'B' ? (m) => got[v].push(m) : v]))
+            let warn = console.warn
+            console.warn = (m) => got.W.push(m)
+            try {
+                let wdd = mk(pick(ctor))
+                getOptReader.resetWarned()
+                await wdd.downloadTrades('ETH', 'option', D1, D1 + DAY, { count: 0, ...pick(call) })
+                let dl = JSON.parse(JSON.stringify(got))
+                Object.values(got).forEach((v) => v.splice(0))
+                getOptReader.resetWarned()
+                await wdd.saveTrades('ETH', 'option', fresh(`D21-${n++}`), '2024-03-01', { count: 0, timeGrace: -1, netFailTimes: 4294967296, ...pick(call) })
+                return [dl, got]
+            }
+            finally {
+                console.warn = warn
+            }
+        }
+        let only = (k) => [{ A: [], B: [], W: [], [k]: [msgCount] }, { A: [], B: [], W: [], [k]: [msgGrace, msgNet, msgCount] }]
+        let none = [{ A: [], B: [], W: [] }, { A: [], B: [], W: [] }]
+        let table = [
+            [{ debug: true, funLog: 'A' }, {}, only('A')],
+            [{ debug: true, funLog: 'A' }, { debug: undefined, funLog: null }, only('A')],
+            [{ debug: true, funLog: 'A' }, { debug: false }, none],
+            [{ debug: true, funLog: 'A' }, { funLog: 'B' }, only('B')],
+            [{ debug: true, funLog: 'A' }, { funLog: 'x' }, only('W')],
+            [{ funLog: 'A' }, { debug: true }, only('A')],
+            [{ funLog: 'A' }, {}, none],
+            [{ debug: true }, {}, only('W')],
+            [{}, { debug: true, funLog: 'B' }, only('B')],
+            [{}, {}, none],
+        ]
+        for (let [ctor, call, want] of table) {
+            assert.deepStrictEqual(await run(ctor, call), want, `建立時${JSON.stringify(ctor)} 呼叫時${JSON.stringify(call)}`)
+        }
+
+        //count讀取拋錯: 兩函數皆改用預設, 警告之文字與原因相同
+        let infos = []
+        for (let f of [(o) => mk().downloadTrades('ETH', 'option', D1, D1 + DAY, o), (o) => mk().saveTrades('ETH', 'option', fresh('D21x'), '2024-03-01', o)]) {
+            getOptReader.resetWarned()
+            srv.requests.length = 0
+            let info = []
+            await f(spy({ count: new Error('sec-ret-val'), debug: true, funLog: (m, o) => info.push([m, o.reason]) }, []))
+            assert.strictEqual(dayQs()[0].get('count'), '10000')
+            infos.push(info)
+        }
+        assert.deepStrictEqual(infos, [[[msgCount, 'unreadable']], [[msgCount, 'unreadable']]])
+    })
+
+    it('D22 summarizeRange: 口徑選項先於讀檔檢查(每日檔損毀時仍得選項之錯誤), 必須參數又先於選項', function() {
+        let fd = fresh('D22')
+        let fp = fpOfDay(fd, '2024-03-01')
+        fs.mkdirSync(path.dirname(fp), { recursive: true })
+        fs.writeFileSync(fp, 'not gzip')
+        let wdd = mk()
+        let msgOpt = 'invalid opt.moneyness: must be one of pct, std'
+        assert.throws(() => wdd.summarizeRange(fd, D1, D1 + DAY, { moneyness: 'bad' }), (e) => e.message === msgOpt)
+        assert.throws(() => wdd.summarizeRange(fd, D1, D1 + DAY, []), (e) => e.message === 'invalid opt: must be a readable object')
+        assert.throws(() => wdd.summarizeRange(fd, D1, D1 + DAY), (e) => e.code === 'Z_DATA_ERROR', '選項有效時照舊拋讀檔之錯誤')
+        assert.throws(() => wdd.summarizeRange('', D1, D1 + DAY, { moneyness: 'bad' }), (e) => e.message === 'invalid fdTrades: must be a non-empty string')
+        assert.throws(() => wdd.summarizeRange(fd, D1, D1, { moneyness: 'bad' }), (e) => e.message === 'invalid tEnd: must be greater than tStart')
+    })
+
+    it('D23 輸出位置不能寫者於送出請求前即拒(訊息與錯誤碼同寫檔失敗): saveVolIndex與saveTrades; 寫檔當下另查一次', async function() {
+        let wdd = mk()
+        let fd = fresh('D23')
+        let sub = path.join(fd, 'sub')
+        fs.mkdirSync(sub, { recursive: true })
+        fs.writeFileSync(path.join(fd, 'file'), 'x')
+        let lnk = path.join(fd, 'lnk')
+        fs.symlinkSync(sub, lnk, 'junction')
+        try {
+            let win = process.platform === 'win32'
+            let list = [
+                [sub, 'EISDIR'],
+                [lnk, 'EINVAL'],
+                [path.join(fd, 'file', 'v.csv'), 'ENOTDIR'],
+                [path.join(fd, 'file', 'a', 'b', 'v.csv'), 'ENOTDIR'],
+                [`${fd}/out/`, undefined],
+                [`${fd}/out/.`, undefined],
+                [`${fd}/sub/..`, undefined],
+                ...(win ? [[path.join(fd, 'NUL'), undefined], [`${fd}/v.csv.`, undefined], [`${fd}/con/v.csv`, undefined], [`${fd}\\out\\`, undefined], ['C:', undefined]] : []),
+            ]
+            for (let [fp, code] of list) {
+                srv.requests.length = 0
+                await assert.rejects(() => wdd.saveVolIndex('ETH', fp, D1, D1 + H), isWriteErr('failed to write the volatility index file', code), `位置 ${path.basename(fp)}`)
+                assert.ok(srv.requests.length === 0, `不應送出請求 ${path.basename(fp)}`)
+            }
+            assert.deepStrictEqual(fs.readdirSync(fd).sort(), ['file', 'lnk', 'sub'])
+
+            //選項之錯誤先於位置
+            await assert.rejects(() => wdd.saveVolIndex('ETH', sub, D1, D1 + H, { resolution: 0 }), (e) => /^invalid opt\.resolution/.test(e.message))
+
+            //可寫者: 上層資料夾不存在、經連結之上層、檔名含點或帶副檔名之保留名
+            for (let name of ['a/b/v.csv', 'lnk/v.csv', '.v', 'v..csv', 'nul.csv']) {
+                srv.requests.length = 0
+                let r = await wdd.saveVolIndex('ETH', path.join(fd, name), D1, D1 + H)
+                assert.ok(r.n === 1 && srv.requests.length === 1 && fs.existsSync(path.join(fd, name)), `應可寫 ${name}`)
+            }
+
+            //下載期間位置變為資料夾: 寫檔當下拒收
+            let late = path.join(fd, 'late.csv')
+            S.volPlan = (send) => {
+                fs.mkdirSync(late)
+                send(200, { jsonrpc: '2.0', result: { data: [[D1, 1, 2, 0.5, 1.5]] } })
+            }
+            await assert.rejects(() => wdd.saveVolIndex('ETH', late, D1, D1 + H), isWriteErr('failed to write the volatility index file', 'EISDIR'))
+
+            //saveTrades: 每日檔之位置為懸空之連結、資料夾名不得於Windows建立者亦同
+            let fdL = path.join(fd, 'days')
+            fs.mkdirSync(path.join(fdL, '2024'), { recursive: true })
+            let gone = path.join(fd, 'gone')
+            fs.mkdirSync(gone)
+            fs.symlinkSync(gone, fpOfDay(fdL, '2024-03-02'), 'junction')
+            fs.rmdirSync(gone)
+            srv.requests.length = 0
+            await assert.rejects(() => wdd.saveTrades('ETH', 'option', fdL, '2024-03-01', { dayEnd: '2024-03-02' }), isWriteErr('failed to write the trade file', 'EINVAL'))
+            assert.deepStrictEqual(wdd.readTrades(fdL, D1, D1 + 2 * DAY).missingDays, ['2024-03-01', '2024-03-02'], '懸空之連結沒有檔可讀, 讀取時為缺日')
+            fs.rmdirSync(fpOfDay(fdL, '2024-03-02'))
+            if (win) {
+                await assert.rejects(() => wdd.saveTrades('ETH', 'option', `${fd}/x.`, '2024-03-01', { dayEnd: '2024-03-01' }), isWriteErr('failed to write the trade file', undefined))
+            }
+            assert.ok(srv.requests.length === 0 && filesIn(fdL).length === 0, 'saveTrades不應送出請求')
+        }
+        finally {
+            fs.rmdirSync(lnk)
+        }
+    })
+
+    it('D24 路徑為純空白或含純空白之段者拋(先於任何請求與讀檔); 名稱內含空白者照常', async function() {
+        let wdd = mk()
+        let msgOf = (name, p) => `invalid ${name}: must ${p.trim() === '' ? 'be a non-blank string' : 'not contain a blank path segment'}`
+        for (let p of [' ', '\t', '\u{3000}', 'a/ /b', 'a/\u{3000}', './  /v.csv']) {
+            let is = (name) => (e) => e.message === msgOf(name, p)
+            await assert.rejects(() => wdd.saveVolIndex('ETH', p, D1, D1 + H), is('fp'), `saveVolIndex ${JSON.stringify(p)}`)
+            await assert.rejects(() => wdd.saveTrades('ETH', 'option', p, '2024-03-01'), is('fdTrades'), `saveTrades ${JSON.stringify(p)}`)
+            assert.throws(() => wdd.readTrades(p, D1, D1 + DAY), is('fdTrades'), `readTrades ${JSON.stringify(p)}`)
+            assert.throws(() => wdd.summarizeRange(p, D1, D1 + DAY), is('fdTrades'), `summarizeRange ${JSON.stringify(p)}`)
+        }
+        assert.ok(srv.requests.length === 0, '不應送出請求')
+        let fd = fresh('D24')
+        let r = await wdd.saveTrades('ETH', 'option', path.join(fd, 'a b', ' c'), '2024-03-01', { dayEnd: '2024-03-01' })
+        assert.ok(r.saved.length === 1 && wdd.readTrades(path.join(fd, 'a b', ' c'), D1, D1 + DAY).trades.length === 28, '名稱內含空白者應照常')
+    })
+
+    it('D25 回應格式不符之錯誤帶該次實際之HTTP狀態與嘗試次數(重試後才得不符之回應者亦同)', async function() {
+        let wdd = mk()
+        let shape = (body) => (req, res, send) => {
+            send(201, okBody(body))
+            return 'sent'
+        }
+        let is = (e) => e.kind === 'invalidResponse' && e.httpStatus === 201 && e.code === null && e.attempts === 2 && e.message === 'request failed: kind[invalidResponse] status[201] attempts[2]'
+        S.startPlan = shape({})
+        S.dayPlan = shape({})
+        S.volPlan = (send) => send(201, okBody({}))
+        for (let [name, f] of Object.entries({
+            getTradesStart: () => wdd.getTradesStart('ETH', 'option'),
+            downloadTrades: () => wdd.downloadTrades('ETH', 'option', D1, D1 + DAY),
+            downloadVolIndex: () => wdd.downloadVolIndex('ETH', D1, D1 + H),
+        })) {
+            S.failPlan = [503]
+            await assert.rejects(f, is, name)
+        }
+        S.failPlan = [503]
+        S.startPlan = shape({ trades: [{ timestamp: 'x' }] })
+        await assert.rejects(() => wdd.getTradesStart('ETH', 'option'), is, 'getTradesStart之時刻不符')
+        S.failPlan = [503]
+        S.volPlan = (send) => send(201, okBody({ data: [[D1, 1, 2, 0.5, 1.5]], continuation: 'x' }))
+        await assert.rejects(() => wdd.downloadVolIndex('ETH', D1, D1 + H), is, 'downloadVolIndex之continuation不符')
+        S.failPlan = [503]
+        let r = await wdd.saveTrades('ETH', 'option', fresh('D25'), '2024-03-01', { dayEnd: '2024-03-01' })
+        assert.deepStrictEqual(r.failed, [{ day: '2024-03-01', kind: 'invalidResponse', httpStatus: 201, attempts: 2 }])
+    })
+
+    it('D26 每日檔: 只有不存在才算缺日或未下載; 位置為資料夾、上層為檔案、讀不到者拋固定訊息(帶錯誤碼, 不帶路徑), saveTrades於任何請求前即拒', async function() {
+        let wdd = mk()
+        let msgW = 'failed to write the trade file'
+        let msgR = 'failed to read the trade file'
+        let opt = { dayEnd: '2024-03-02' }
+        //reject, 三個函數皆以該錯誤碼拋, 不送請求、不寫檔
+        let reject = async (fd, code, label) => {
+            srv.requests.length = 0
+            let before = filesIn(fd)
+            await assert.rejects(() => wdd.saveTrades('ETH', 'option', fd, '2024-03-01', opt), isWriteErr(msgW, code), `saveTrades ${label}`)
+            assert.throws(() => wdd.readTrades(fd, D1, D1 + 2 * DAY), isWriteErr(msgR, code), `readTrades ${label}`)
+            assert.throws(() => wdd.summarizeRange(fd, D1, D1 + 2 * DAY), isWriteErr(msgR, code), `summarizeRange ${label}`)
+            assert.ok(srv.requests.length === 0, `不應送出請求 ${label}`)
+            assert.deepStrictEqual(filesIn(fd), before, `不應寫檔 ${label}`)
+        }
+
+        //第2日之位置為資料夾: 第1日亦不下載
+        let fd1 = fresh('D26a')
+        fs.mkdirSync(fpOfDay(fd1, '2024-03-02'), { recursive: true })
+        await reject(fd1, 'EISDIR', '資料夾')
+
+        //年份夾為檔案; 資料夾本身為檔案
+        let fd2 = fresh('D26b')
+        fs.mkdirSync(fd2)
+        fs.writeFileSync(path.join(fd2, '2024'), 'x')
+        await reject(fd2, 'ENOTDIR', '年份夾為檔案')
+        let fd3 = path.join(fd2, '2024')
+        srv.requests.length = 0
+        await assert.rejects(() => wdd.saveTrades('ETH', 'option', fd3, '2024-03-01', opt), isWriteErr(msgW, 'ENOTDIR'))
+        assert.throws(() => wdd.readTrades(fd3, D1, D1 + DAY), isWriteErr(msgR, 'ENOTDIR'))
+        assert.ok(srv.requests.length === 0, '不應送出請求')
+
+        //取不到狀態(替身: 該檔之statSync得EPERM)
+        let fd4 = fresh('D26c')
+        replaceFs('statSync', (ori, p, ...rest) => {
+            if (isSame(String(p), fpOfDay(fd4, '2024-03-02'))) {
+                throw Object.assign(new Error(`EPERM: mock, stat '${p}'`), { code: 'EPERM' })
+            }
+            return ori(p, ...rest)
+        })
+        await reject(fd4, 'EPERM', '取不到狀態')
+        undos.splice(0).forEach((f) => f())
+
+        //檔不存在而取不到上層之狀態(替身: 年份夾之statSync得EPERM): 不能當成缺日
+        let fd7 = fresh('D26g')
+        replaceFs('statSync', (ori, p, ...rest) => {
+            if (isSame(String(p), path.join(fd7, '2024'))) {
+                throw Object.assign(new Error(`EPERM: mock, stat '${p}'`), { code: 'EPERM' })
+            }
+            return ori(p, ...rest)
+        })
+        await reject(fd7, 'EPERM', '取不到上層之狀態')
+        undos.splice(0).forEach((f) => f())
+
+        //檔存在而讀不到內容(替身: readFileSync得EACCES)
+        let fd5 = fresh('D26d')
+        await wdd.saveTrades('ETH', 'option', fd5, '2024-03-01', opt)
+        replaceFs('readFileSync', (ori, p, ...rest) => {
+            if (isSame(String(p), fpOfDay(fd5, '2024-03-01'))) {
+                throw Object.assign(new Error(`EACCES: mock, open '${p}'`), { code: 'EACCES' })
+            }
+            return ori(p, ...rest)
+        })
+        assert.throws(() => wdd.readTrades(fd5, D1, D1 + DAY), isWriteErr(msgR, 'EACCES'))
+        undos.splice(0).forEach((f) => f())
+
+        //不存在(資料夾、年份夾或檔案尚未建立)照舊為缺日; 已有檔者照舊略過
+        assert.deepStrictEqual(wdd.readTrades(fresh('D26e'), D1, D1 + DAY).missingDays, ['2024-03-01'])
+        assert.deepStrictEqual(wdd.readTrades(fd5, D1, D1 + 3 * DAY).missingDays, ['2024-03-03'])
+        assert.strictEqual((await wdd.saveTrades('ETH', 'option', fd5, '2024-03-01', opt)).skipped, 2)
+
+        //下載期間由他方存好之日: 輪到時略過, 不重抓
+        let fd6 = fresh('D26f')
+        S.dayPlan = () => {
+            fs.mkdirSync(path.join(fd6, '2024'), { recursive: true })
+            fs.copyFileSync(fpOfDay(fd5, '2024-03-02'), fpOfDay(fd6, '2024-03-02'))
+            return 'normal'
+        }
+        srv.requests.length = 0
+        let r = await wdd.saveTrades('ETH', 'option', fd6, '2024-03-01', opt)
+        assert.ok(r.saved.length === 1 && r.skipped === 1 && srv.requests.length === 1, `他方已存之日 ${JSON.stringify(r)}`)
+    })
+
+    it('D27 波動指數之點: 時刻非有限數字(含數字字串)者略過, 其後才去重、篩選、排序; 存檔與回傳一致', async function() {
+        let wdd = mk()
+        let good = [[D1 + H, 3, 4, 2.5, 3.5], [D1, 1, 2, 0.5, 1.5]]
+        S.volPlan = (send) => send(200, okBody({ data: [good[0], [String(D1), 9, 9, 9, 9], good[1], [null, 9, 9, 9, 9], [[D1 + 1], 9, 9, 9, 9], [true, 9, 9, 9, 9], [], 'x'], continuation: null }))
+        assert.deepStrictEqual(await wdd.downloadVolIndex('ETH', D1, D1 + 2 * H), [good[1], good[0]])
+        assert.deepStrictEqual(await wdd.downloadVolIndex('ETH', 0, D1 + 2 * H), [good[1], good[0]])
+        let fd = fresh('D27')
+        let fp = path.join(fd, 'v.csv')
+        let r = await wdd.saveVolIndex('ETH', fp, D1, D1 + 2 * H)
+        assert.deepStrictEqual(r, { n: 2, from: new Date(D1).toISOString(), to: new Date(D1 + H).toISOString() })
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), `ts,open,high,low,close\n${D1},1,2,0.5,1.5\n${D1 + H},3,4,2.5,3.5\n`)
+
+        //有點而沒有一點之時刻可用: 回應格式不符, 既有檔不變(不得以只有欄名之檔取代)
+        let before = fs.readFileSync(fp, 'utf8')
+        S.volPlan = (send) => send(200, okBody({ data: [[String(D1), 9, 9, 9, 9]] }))
+        await assert.rejects(wdd.saveVolIndex('ETH', fp, D1, D1 + H), { kind: 'invalidResponse', httpStatus: 200, attempts: 1 })
+        await assert.rejects(wdd.downloadVolIndex('ETH', D1, D1 + H), { kind: 'invalidResponse' })
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), before)
+
+        //點皆在範圍外: 時刻可用而無一在內, 為無資料
+        S.volPlan = (send) => send(200, okBody({ data: [[D1 + H, 9, 9, 9, 9]] }))
+        assert.deepStrictEqual(await wdd.saveVolIndex('ETH', fp, D1, D1 + H), { n: 0, from: null, to: null })
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), 'ts,open,high,low,close\n')
+    })
+
+    it('D28 downloadTrades: 以字串化之成交編號去重(數字與字串視為同一筆, 保留先出現之原物件), 時刻非有限數字者略過(同正規化)', async function() {
+        let wdd = mk()
+        let tr = (id, ts) => ({ ...TRADES[0], trade_id: id, timestamp: ts })
+        let pages = [
+            { trades: [tr(123, D1 + 1000), tr('7', D1 + 1000)], has_more: true },
+            { trades: [tr('123', D1 + 1000), tr(7, D1 + 1000), tr('8', String(D1 + 2000)), tr('9', [D1 + 2000]), tr('10', D1 + 3000)], has_more: false },
+        ]
+        S.dayPlan = (req, res, send) => {
+            send(200, okBody(pages.shift()))
+            return 'sent'
+        }
+        let r = await wdd.downloadTrades('ETH', 'option', D1, D1 + DAY, { count: 10 })
+        assert.deepStrictEqual(r.trades.map((t) => [t.trade_id, t.timestamp]), [[123, D1 + 1000], ['7', D1 + 1000], ['10', D1 + 3000]])
+        assert.ok(r.pages === 2 && r.trades.every((t) => normalizeTrade(t) !== null), '取得者皆應可正規化')
+
+        //區間含0時, null、false等不得以0計而入
+        S.dayPlan = (req, res, send) => {
+            send(200, okBody({ trades: [tr('1', null), tr('2', false), tr('3', ''), tr('4', 0)], has_more: false }))
+            return 'sent'
+        }
+        S.startPlan = plan(200, okBody({ trades: [{ timestamp: -DAY }] }))
+        assert.deepStrictEqual((await wdd.downloadTrades('ETH', 'option', -10, 10)).trades.map((t) => t.trade_id), ['4'])
+
+        //有成交而沒有一筆之時刻可用: 回應格式不符, 不得當成無成交
+        S.dayPlan = (req, res, send) => {
+            send(200, okBody({ trades: [tr('1', String(D1)), tr('2', null), null], has_more: false }))
+            return 'sent'
+        }
+        await assert.rejects(wdd.downloadTrades('ETH', 'option', D1, D1 + DAY), { kind: 'invalidResponse', httpStatus: 200, attempts: 1 })
+    })
+
+    it('D29 downloadVolIndex之continuation: 數字字串轉為數字才比較與送出(不以字典序比較), 非有限數字者為回應格式不符, 未給、null、0或無資料者停止', async function() {
+        let wdd = mk()
+        let ends = () => srv.requests.map((q) => new URL(q.url, 'http://127.0.0.1').searchParams.get('end_timestamp'))
+        let run = async (conts, data = [[500, 1, 2, 0.5, 1.5]]) => {
+            srv.requests.length = 0
+            let list = [...conts]
+            S.volPlan = (send) => send(200, okBody({ data, continuation: list.shift() }))
+            return wdd.downloadVolIndex('ETH', 100, 2000)
+        }
+        await run(['999', '1000', null])
+        assert.deepStrictEqual(ends(), ['2000', '999'], '不前進者應停止')
+        await run([' 1e3 ', '998', 997, undefined])
+        assert.deepStrictEqual(ends(), ['2000', '1000', '998', '997'])
+        for (let stop of [null, undefined, 0, '0', 2000, '2000', 2001]) {
+            assert.ok((await run([stop])).length === 1 && srv.requests.length === 1, `應停止 ${stop}`)
+        }
+        for (let bad of ['abc', '', ' ', '0x10', true, false, {}, [900], { a: 1 }]) {
+            await assert.rejects(() => run([bad]), (e) => e.kind === 'invalidResponse' && e.httpStatus === 200 && e.attempts === 1, `應為格式不符 ${JSON.stringify(bad)}`)
+            assert.ok(srv.requests.length === 1, '不應續頁')
+        }
+        assert.ok((await run(['abc'], [])).length === 0 && srv.requests.length === 1, '無資料時即停止, 不看continuation')
+    })
+
+    it('D30 文件所載: 已有當日檔者不比對內容即略過(資料夾由不同幣別共用時亦同); 其餘種類之失敗亦使連線層失敗重新計數; 警告每行程對每個函數與鍵一次', async function() {
+        fc.set(D1 + 5 * DAY)
+        let wdd = mk({ retryTimes: 0 })
+        let fd = fresh('D30a')
+        await wdd.saveTrades('ETH', 'option', fd, '2024-03-01', { dayEnd: '2024-03-01' })
+        srv.requests.length = 0
+        let r = await wdd.saveTrades('BTC', 'option', fd, '2024-03-01', { dayEnd: '2024-03-01' })
+        assert.ok(r.skipped === 1 && r.saved.length === 0 && srv.requests.length === 0, `共用資料夾 ${JSON.stringify(r)}`)
+
+        //連線層失敗2日、5xx 1日、連線層失敗2日: 未達連續3日, 不停止
+        S.netDays = new Set(['2024-02-27', '2024-02-28', '2024-03-01', '2024-03-02'])
+        S.errDays = new Set(['2024-02-29'])
+        let n = await wdd.saveTrades('ETH', 'option', fresh('D30b'), '2024-02-27', { dayEnd: '2024-03-02' })
+        assert.deepStrictEqual(n.failed.map((x) => x.kind), ['network', 'network', 'httpError', 'network', 'network'])
+        assert.strictEqual(n.halted, null)
+
+        //同一行程之第2個下載器, 同一函數與鍵不再警告
+        getOptReader.resetWarned()
+        let got = [[], []]
+        got.forEach((v) => mk({ timeRetry: -1, debug: true, funLog: (m) => v.push(m) }))
+        assert.deepStrictEqual(got.map((v) => v.length), [1, 0])
     })
 })

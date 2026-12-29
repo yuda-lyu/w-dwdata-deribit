@@ -6,6 +6,31 @@
 import timers from '../../src/timers.mjs'
 
 
+let READS_MAX = 20000 //時鐘未推進之間讀取單調時鐘之次數上限(各案最多數百次)
+
+
+/**
+ * 限制替身時鐘於未推進之間被讀取之次數，逾上限即拋錯使該案轉紅：反覆讀時鐘而不等待者(如節流之重查漏了等待)會使事件迴圈輪不到推進時鐘，單案逾時亦攔不住
+ *
+ * @param {Function} read - 讀取虛擬時刻之函數
+ * @returns {Function} 有計次之讀取函數，其reset()於推進時鐘時呼叫，重新計次
+ */
+let limitReads = (read) => {
+    let n = 0
+    let f = () => {
+        n++
+        if (n > READS_MAX) {
+            throw new Error(`時鐘未推進而讀取逾${READS_MAX}次: 呼叫端可能沒有等待sleep之結果`)
+        }
+        return read()
+    }
+    f.reset = () => {
+        n = 0
+    }
+    return f
+}
+
+
 /**
  * 安裝假時鐘
  *
@@ -20,6 +45,7 @@ let installFakeClock = (t0 = Date.UTC(2024, 0, 1)) => {
     let tos = []
     let seq = 0
     let scheduled = false
+    let mono = limitReads(() => t)
     let pump = () => {
         if (scheduled || pending.length === 0) {
             return
@@ -27,6 +53,7 @@ let installFakeClock = (t0 = Date.UTC(2024, 0, 1)) => {
         scheduled = true
         setImmediate(() => {
             scheduled = false
+            mono.reset()
             pending.sort((a, b) => a.at - b.at || a.seq - b.seq)
             let x = pending.shift()
             t = Math.max(t, x.at)
@@ -35,7 +62,7 @@ let installFakeClock = (t0 = Date.UTC(2024, 0, 1)) => {
         })
     }
     timers.now = () => t
-    timers.mono = () => t
+    timers.mono = mono
     timers.sleep = (ms) => {
         sleeps.push(ms)
         return new Promise((resolve) => {
@@ -79,4 +106,4 @@ let installFakeClock = (t0 = Date.UTC(2024, 0, 1)) => {
 }
 
 
-export { installFakeClock }
+export { installFakeClock, limitReads }

@@ -33,7 +33,7 @@ let binOf = (x, edges) => {
 
 //readCfg, 彙整之口徑選項(決定格之歸屬與權利金之意義, 以rd.strict讀: 給了而無效或讀取拋錯即拋, opt非一般物件即拋, 不改用預設)
 let readCfg = (opt) => {
-    let rd = getOptReader('w-dwdata-deribit aggregateTrades', opt)
+    let rd = getOptReader('w-dwdata-deribit aggregateTrades', opt, { keys: ['moneyness', 'priceInCoin', 'minDte'] })
     let moneyness = rd.strict('moneyness', 'pct', (v) => v === 'pct' || v === 'std', 'one of pct, std')
     let priceInCoin = rd.strict('priceInCoin', true, (v) => typeof v === 'boolean', 'a boolean')
     let minDte = rd.strict('minDte', 1 / 24, isPosNum, 'a positive number')
@@ -64,7 +64,7 @@ let keyWith = (t, cfg) => {
         if (!isPos(t.iv)) {
             return null
         }
-        m = m / ((t.iv / 100) * Math.sqrt(Math.max(dte, cfg.minDte) / 365))
+        m = m === 0 ? 0 : m / ((t.iv / 100) * Math.sqrt(Math.max(dte, cfg.minDte) / 365)) //分母極小而下溢為0時: 價平(m為0)仍為0(不成NaN), 其餘為正負無限大而歸最外級
         edges = M_EDGES_STD
     }
     return `${ins.type}${t.dir === 'buy' ? 'B' : 'S'}|${binOf(m, edges)}|${binOf(dte, D_EDGES)}`
@@ -103,7 +103,12 @@ let aggregateTrades = (trades, opt = {}) => {
     if (!Array.isArray(trades)) {
         fail('trades', 'an array')
     }
-    let cfg = readCfg(opt)
+    return aggregateWith(trades, readCfg(opt))
+}
+
+
+//aggregateWith, 以已檢測之口徑彙整(aggregateTrades, 與先檢測口徑再讀檔之summarizeRange共用)
+let aggregateWith = (trades, cfg) => {
     let cells = {}
     let n = 0
     let skipped = 0
@@ -163,7 +168,7 @@ let summarizeCells = (cells) => {
     }
     for (let key of Object.keys(cells)) {
         let c = cells[key]
-        if (!KEY_REG.test(key) || !Array.isArray(c) || c.length < 4 || !c.slice(0, 4).every((x) => Number.isFinite(x))) {
+        if (!KEY_REG.test(key) || !Array.isArray(c) || [0, 1, 2, 3].some((i) => !Number.isFinite(c[i]))) { //逐一以索引取值: 陣列方法會略過空洞
             fail('cells', 'an object of cells')
         }
     }
@@ -196,4 +201,4 @@ let summarizeCells = (cells) => {
 }
 
 
-export { M_EDGES_PCT, M_EDGES_STD, D_EDGES, binOf, cellKeyOf, aggregateTrades, cellSum, summarizeCells }
+export { M_EDGES_PCT, M_EDGES_STD, D_EDGES, binOf, readCfg, cellKeyOf, aggregateTrades, aggregateWith, cellSum, summarizeCells }
