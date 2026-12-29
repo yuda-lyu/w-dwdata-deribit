@@ -142,7 +142,7 @@
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立Deribit公開行情之下載器(不需金鑰，只送公開之查詢參數)：選擇權逐筆成交之每日檔、彙整為格與每日基本量、隱含波動指數。
 同一下載器之並行呼叫共用同一個節流(相鄰兩次請求之起始至少相隔opt.minGapMs)，故可同時對不同日期範圍呼叫saveTrades。</p>
-<p>選項檢測：opt須為一般物件(原型為Object.prototype或null)，只讀其自有屬性；opt為undefined、null視為未給，非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)即拋'invalid opt: must be a readable object'(因含決定下載來源之選項)。
+<p>選項檢測：opt須為一般物件(原型為Object.prototype或null)，只讀其自有屬性，每鍵只讀一次；opt為undefined、null視為未給，非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)即拋'invalid opt: must be a readable object'(因含決定下載來源之選項)。
 決定下載來源者(hostHistory、hostLive)給了而無效或讀取拋錯即拋(訊息為'invalid opt.&lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值)，不改用預設；
 opt.proxy已移除：給了(非undefined、null)或讀取拋錯即拋'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY'(先於任何連網)。
 以Node內建之fetch送出請求；經代理時須設環境變數NODE_USE_ENV_PROXY=1(或啟動參數--use-env-proxy，Node 24)並設HTTPS_PROXY，否則直連。
@@ -469,7 +469,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>請求失敗後之重試次數(非負整數)，0代表不重試</p></td>
+            <td class="description last"><p>請求失敗後之重試次數(0~4294967295之整數)，0代表不重試</p></td>
         </tr>
 
     
@@ -667,7 +667,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>是否於非預期之選項改用預設時輸出警告</p></td>
+            <td class="description last"><p>是否於非預期之選項改用預設時輸出警告(每個行程對每個函數與鍵警告一次)；downloadTrades、saveTrades於呼叫時未給者沿用此值</p></td>
         </tr>
 
     
@@ -705,7 +705,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>警告之輸出函數，未給則為console.warn</p></td>
+            <td class="description last"><p>警告之輸出函數，未給則為console.warn；downloadTrades、saveTrades於呼叫時未給者沿用此值</p></td>
         </tr>
 
     
@@ -1475,7 +1475,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="request.mjs.html">request.mjs</a>, <a href="request.mjs.html#line25">line 25</a>
+        <a href="request.mjs.html">request.mjs</a>, <a href="request.mjs.html#line29">line 29</a>
     </li></ul></dd>
     
 
@@ -1627,7 +1627,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>下載[tStart, tEnd)(毫秒)內某幣別、某種類之全部成交：依時刻遞增分頁，下一頁自本頁最後之時刻起(含)並以成交編號去重；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於opt.count)即無從以時刻續頁，拋錯。
+    <dd class="tag-description"><ul class="dummy"><li><p>下載[tStart, tEnd)(毫秒)內某幣別、某種類之全部成交：依時刻遞增分頁，下一頁自本頁最後之時刻起(含)並以成交編號(轉為字串比較，保留先出現者)去重；成交時刻非有限數字(含數字字串)者略過，某頁有成交而沒有一筆之時刻為有限數字者以回應格式不符reject(kind為'invalidResponse')；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於opt.count)即無從以時刻續頁，拋錯。
 來源只供應最近之一段期間，更早之時刻回空而非錯誤：第1頁之首筆成交不在tStart所屬之UTC日(含整頁為空)者，續頁之前以getTradesStart查1次，tStart早於供應範圍(最早成交所在UTC日之起點晚於tStart，或來源無任何成交)即reject(kind為'outOfRange'、httpStatus與code為null、attempts為0)，不回不完整之資料。首筆即在tStart當日者不多送請求。</p></li></ul></dd>
     
 
@@ -2026,6 +2026,82 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
         </tr>
 
     
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>選項改用預設時是否輸出警告，未給則沿用建立下載器時所給</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>警告之輸出函數，未給則沿用建立下載器時所給</p></td>
+        </tr>
+
+    
     </tbody>
 </table>
 
@@ -2132,7 +2208,8 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>下載[tStart, tEnd)(毫秒，半開區間，同downloadTrades與readTrades)之隱含波動指數(DVOL)：每次回應之continuation為其前仍有資料之時刻，以之為下一次之迄，直到無continuation；依時刻去重並遞增排序，回應內範圍外之點(含恰在tEnd之點)濾除。
+    <dd class="tag-description"><ul class="dummy"><li><p>下載[tStart, tEnd)(毫秒，半開區間，同downloadTrades與readTrades)之隱含波動指數(DVOL)：每次回應之continuation為其前仍有資料之時刻，以之為下一次之迄，直到無continuation；依時刻去重並遞增排序，回應內範圍外之點(含恰在tEnd之點)與時刻非有限數字(含數字字串)之點濾除；某次回應有點而沒有一點之時刻為有限數字者，以回應格式不符reject(kind為'invalidResponse')。
+continuation須為有限數字或十進位之數字字串，給了(非undefined、null)而不是者以回應格式不符reject(kind為'invalidResponse')。
 送交易所之end_timestamp仍為tEnd(其迄為含，已實連驗證此請求形式；不改送tEnd - 1以免依賴未驗證之邊界行為)，故回應可能含恰在tEnd之點，於本端濾除；相鄰兩區間[a, b)與[b, c)之結果相接，不重複、不遺漏。
 資料只在即時主機(歷史主機無此端點)，ETH自2021-03-24起。</p></li></ul></dd>
     
@@ -2140,7 +2217,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="volIndex.mjs.html">volIndex.mjs</a>, <a href="volIndex.mjs.html#line22">line 22</a>
+        <a href="volIndex.mjs.html">volIndex.mjs</a>, <a href="volIndex.mjs.html#line63">line 63</a>
     </li></ul></dd>
     
 
@@ -2571,7 +2648,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line145">line 145</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line144">line 144</a>
     </li></ul></dd>
     
 
@@ -2796,15 +2873,15 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立請求端(內部使用)：以Node內建之fetch送GET(帶Accept: application/json，不跟隨轉址；是否經代理依Node之設定，須設環境變數NODE_USE_ENV_PROXY=1或啟動參數--use-env-proxy才讀HTTPS_PROXY等)。
-相鄰兩次請求之起始至少相隔minGapMs(同一請求端之並行呼叫共用此節流)；失敗時重試retryTimes次，第i次前等待timeRetry*3^(i-1)毫秒(不超過timeRetryMax；回應之Retry-After不讀)。
+相鄰兩次請求之起始至少相隔minGapMs(同一請求端之並行呼叫共用此節流，依呼叫次序起始；等待後以單調時鐘重查與上次實際起始之間隔，不足再等，故事件迴圈停頓後亦不會連續送出)；失敗時重試retryTimes次，第i次前等待timeRetry*3^(i-1)毫秒(不超過timeRetryMax；回應之Retry-After不讀)。
 選項為執行參數(經wsemi之getOptReader之rd.int讀取)：undefined與null視為未給(用預設)，給了而無效(非整數、Infinity、'0x10'、負數、超出範圍等)或讀取拋錯改用預設，不拋錯；整數類接受數字字串並轉為數值；opt須為一般物件，否則各鍵視為未給(不拋錯)。opt.debug為true時另輸出警告(不含輸入值)。
-觀察回調opt.onTrace(同步、凍結之事件、拋錯忽略)之事件：{ type: 'throttle', wait }(節流而等待)、{ type: 'attempt', attempt, kind, httpStatus }(每次請求後)、{ type: 'retry', attempt, wait, kind }(重試前之等待)。</p></li></ul></dd>
+觀察回調opt.onTrace(同步、凍結之事件、拋錯忽略)之事件：{ type: 'throttle', wait }(節流而等待，每次等待各一)、{ type: 'attempt', attempt, kind, httpStatus }(每次請求後)、{ type: 'retry', attempt, wait, kind }(重試前之等待)。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="request.mjs.html">request.mjs</a>, <a href="request.mjs.html#line62">line 62</a>
+        <a href="request.mjs.html">request.mjs</a>, <a href="request.mjs.html#line76">line 76</a>
     </li></ul></dd>
     
 
@@ -3016,7 +3093,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
                 </td>
             
 
-            <td class="description last"><p>請求失敗後之重試次數(非負整數)，0代表不重試</p></td>
+            <td class="description last"><p>請求失敗後之重試次數(0~4294967295之整數)，0代表不重試</p></td>
         </tr>
 
     
@@ -3207,7 +3284,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
 
         
 <div class="param-desc">
-    <p>回傳物件 { getResult(url, params), stats, trace }，getResult resolve回應之result，失敗時reject Error(帶kind、httpStatus、code、attempts；訊息不帶網址與參數)，stats為 { requests }(累計送出之請求數)，trace為getTrace之通知函數(未給onTrace時為null，供同套件內其他模組送出事件)</p>
+    <p>回傳物件 { getResult(url, params), stats, trace, log }，getResult resolve { result(回應之result), httpStatus, attempts(該次回應之HTTP狀態與嘗試次數) }，失敗時reject Error(帶kind、httpStatus、code、attempts；訊息不帶網址與參數)，stats為 { requests }(累計送出之請求數)，trace為getTrace之通知函數(未給onTrace時為null，供同套件內其他模組送出事件)，log為 { debug, funLog }(建立時所給之原值，供各函數於呼叫時未給者沿用)</p>
 </div>
 
 
@@ -3251,7 +3328,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line47">line 47</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line51">line 51</a>
     </li></ul></dd>
     
 
@@ -3412,7 +3489,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line22">line 22</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line26">line 26</a>
     </li></ul></dd>
     
 
@@ -3568,13 +3645,14 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>讀[tStart, tEnd)(毫秒)內之成交(自每日檔；可跨日，供使用端以自己之日界取用)。
-範圍內尚無檔之UTC日(含早於來源供應範圍而未寫檔者)列入missingDays(0筆之日有檔，不算缺)；每日檔損毀(欄名不符、欄數不符、時刻欄為空或非數字、無法解壓)者拋錯。</p></li></ul></dd>
+範圍內尚無檔之UTC日(含早於來源供應範圍而未寫檔者)列入missingDays(0筆之日有檔，不算缺)；每日檔損毀(欄名不符、欄數不符、時刻欄為空、數值欄非十進位之有限數字、無法解壓)者拋錯。
+只有檔案不存在才算缺：位置為資料夾、上層為檔案、讀不到(如無權限)者拋固定訊息'failed to read the trade file'(不帶路徑，錯誤碼設於code，如'EISDIR'、'ENOTDIR'、'EACCES')。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line382">line 382</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line400">line 400</a>
     </li></ul></dd>
     
 
@@ -3663,7 +3741,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
 
             
 
-            <td class="description last"><p>每日檔之資料夾</p></td>
+            <td class="description last"><p>每日檔之資料夾，不得為純空白或含純空白之段</p></td>
         </tr>
 
     
@@ -3774,19 +3852,21 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>逐日(UTC日)下載並存檔；已有檔之日不重抓(不送請求)；只處理已結束且過了寬限之日(日終 + opt.timeGrace不晚於現在)。
+    <dd class="tag-description"><ul class="dummy"><li><p>逐日(UTC日)下載並存檔；已有檔之日不重抓(不送請求，亦不比對內容)；只處理已結束且過了寬限之日(日終 + opt.timeGrace不晚於現在)。
+每日檔之路徑只含日期，故每一組currency、kind須各用一個資料夾：共用時另一組已存之日會被當成已有檔而略過，讀取時亦分不出兩者。
 請求失敗之日不寫檔(下次執行再抓，不標註為無數據)。
 回空之日：來源現存最早之成交早於該日起點者，「空」是有效之回答，寫出只有欄名之檔；該日早於來源之供應範圍(來源回空而非錯誤)或該日即最早成交所在之日而回空(兩者矛盾)者不寫檔，列入failed(kind為'outOfRange'、httpStatus為null、attempts為0)，其後同樣早於供應範圍之日不再送請求。只在遇到回空之日時多送查詢(每次執行至多成功查1次；查詢失敗者該日照其失敗種類列入，下一個回空之日再查)。
 停止本次執行之後續請求：交易所維護(503)或流量限制用盡重試；連續opt.netFailTimes日皆為連線層失敗(連線錯誤、逾時)；未送之日列入failed(kind為'notRequested')。
 某日之同一毫秒筆數不小於opt.count而無從分頁者(kind為'pagingLimit')列入failed，不停止本次執行。
 每日檔先寫同資料夾之暫存檔再改名，改名遇檔案被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成(磁碟已滿、無權限等)即reject固定訊息'failed to write the trade file'(不帶路徑，錯誤碼設於code)而不列入failed，暫存檔清除(清除時仍被占用者除外)，其後之日期不處理、下次執行再補。
+範圍內各日之檔案位置先於任何請求檢查：位置為資料夾(code為'EISDIR')、連結(指向檔案者視為已有檔，其餘為'EINVAL')、上層為檔案('ENOTDIR')、讀不到狀態(該系統錯誤碼)，或於Windows含保留裝置名或以點、空白結尾之段(無code)者，以同一訊息reject，不下載。
 必須參數無效時reject(先於任何連網與寫檔)，訊息為'invalid &lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值；opt非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)時reject 'invalid opt: must be a readable object'(因含決定下載範圍之opt.dayEnd)。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line261">line 261</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line268">line 268</a>
     </li></ul></dd>
     
 
@@ -4035,7 +4115,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
                 </td>
             
 
-            <td class="description last"><p>每日檔之資料夾</p></td>
+            <td class="description last"><p>每日檔之資料夾，每一組currency、kind各用一個，例如'./data/ETH/option'；不得為純空白或含純空白之段</p></td>
         </tr>
 
     
@@ -4252,7 +4332,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
                 </td>
             
 
-            <td class="description last"><p>連續此數之日皆為連線層失敗時停止本次執行之後續請求(非負整數)，0代表不停止，給了而無效改用預設</p></td>
+            <td class="description last"><p>連續此數之日皆為連線層失敗時停止本次執行之後續請求(0~4294967295之整數)，0代表不停止，給了而無效改用預設；任一日成功或以其他種類失敗即重新計數</p></td>
         </tr>
 
     
@@ -4293,6 +4373,82 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
             
 
             <td class="description last"><p>單頁筆數，見downloadTrades</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>選項改用預設時是否輸出警告，未給則沿用建立下載器時所給</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>警告之輸出函數，未給則沿用建立下載器時所給</p></td>
         </tr>
 
     
@@ -4363,13 +4519,13 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>下載並存成CSV(欄：ts,open,high,low,close；區間為半開[tStart, tEnd)，見downloadVolIndex；先寫同資料夾之暫存檔再改名；整檔重寫，範圍內無資料時為只有欄名之檔)。
-改名時目標檔被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成時reject固定訊息'failed to write the volatility index file'(不帶路徑，錯誤碼設於code)，既有之檔維持原內容，暫存檔清除(清除時仍被占用者除外)。上層資料夾不存在時自動建立；fp之位置為資料夾或連結者不寫入而reject(code為'EISDIR'、'EINVAL')；於Windows，fp之任一段為保留裝置名(如'NUL'、'CON')或以點、空白結尾者亦不寫入而reject(無code)。</p></li></ul></dd>
+改名時目標檔被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成時reject固定訊息'failed to write the volatility index file'(不帶路徑，錯誤碼設於code)，既有之檔維持原內容，暫存檔清除(清除時仍被占用者除外)。上層資料夾不存在時自動建立；fp之位置為資料夾或連結者不寫入而reject(code為'EISDIR'、'EINVAL')；於Windows，fp之任一段為保留裝置名(如'NUL'、'CON')或以點、空白結尾者亦不寫入而reject(無code)。上列位置之檢查先於任何請求(寫檔當下再查一次)。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="volIndex.mjs.html">volIndex.mjs</a>, <a href="volIndex.mjs.html#line69">line 69</a>
+        <a href="volIndex.mjs.html">volIndex.mjs</a>, <a href="volIndex.mjs.html#line87">line 87</a>
     </li></ul></dd>
     
 
@@ -4582,7 +4738,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
                 </td>
             
 
-            <td class="description last"><p>輸出之CSV檔路徑</p></td>
+            <td class="description last"><p>輸出之CSV檔路徑，不得為純空白或含純空白之段</p></td>
         </tr>
 
     
@@ -4768,7 +4924,7 @@ shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="aggregate.mjs.html">aggregate.mjs</a>, <a href="aggregate.mjs.html#line147">line 147</a>
+        <a href="aggregate.mjs.html">aggregate.mjs</a>, <a href="aggregate.mjs.html#line152">line 152</a>
     </li></ul></dd>
     
 
@@ -4920,13 +5076,13 @@ shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>以使用端之日界取用：[tStart, tEnd)內之成交(自每日檔) → 格 → 基本量；範圍內有尚未下載之UTC日者complete為false。</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>以使用端之日界取用：[tStart, tEnd)內之成交(自每日檔) → 格 → 基本量；範圍內有尚未下載之UTC日者complete為false。口徑選項先於讀檔檢查。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDwdataDeribit.mjs.html">WDwdataDeribit.mjs</a>, <a href="WDwdataDeribit.mjs.html#line64">line 64</a>
+        <a href="WDwdataDeribit.mjs.html">WDwdataDeribit.mjs</a>, <a href="WDwdataDeribit.mjs.html#line65">line 65</a>
     </li></ul></dd>
     
 
@@ -5211,7 +5367,7 @@ shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:04:54 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 21:41:13 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
