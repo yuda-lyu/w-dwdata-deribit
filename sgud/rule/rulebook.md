@@ -24,21 +24,23 @@
 
 - 路徑 `<fdTrades>/<YYYY>/<YYYY-MM-DD>.csv.gz`,**每一組 `currency`、`kind` 各用一個資料夾**(路徑只含日期,而已有當日檔者不比對內容即略過;共用時後執行者把另一組已存之日當成自己已存,讀取時亦分不出兩者.路徑不加幣別與種類,以免既有之檔全部失效;由 README 與 JSDoc 載明),欄 `ts,id,name,dir,amount,price,iv,index,mark`,首列為欄名,無值之欄為空字串.
 - **檔存在 = 該日已完整下載**:先寫暫存檔再改名,寫入失敗時清除暫存檔(R18);供應範圍內(R16)沒有成交之日寫只有欄名之檔,早於供應範圍與請求失敗之日不寫檔.已有檔之日不送請求.
-- **「沒有檔」只指不存在**(`src/files.mjs` 之 `hasFile`,`saveTrades`、`readTrades`、`summarizeRange` 共用):位置為資料夾 `EISDIR`、上層為檔案 `ENOTDIR`、其他讀不到者依系統錯誤碼,一律拋固定訊息(讀為 `failed to read the trade file`,存為 `failed to write the trade file`;不帶路徑,碼設於 `code`);`saveTrades` 於任何請求之前檢查範圍內全部之日(R18).指向檔案之連結視為已有檔.
+- **「沒有檔」只指不存在**(`src/files.mjs` 之 `hasFile`,`saveTrades`、`readTrades`、`summarizeRange` 共用):位置為資料夾 `EISDIR`、上層為檔案 `ENOTDIR`、其他讀不到者依系統錯誤碼,一律拋固定訊息(讀為 `failed to read the trade file`,存為 `failed to write the trade file`;不帶路徑,碼設於 `code`);`saveTrades` 於任何請求之前檢查範圍內全部之日(R18).
+- **每日檔之位置為連結**:寫檔端(`saveTrades` 兩處,下載前與輪到該日時)經 `hasSaved`,先判該位置本身是否為連結,只有指向檔案者視為已有檔,其餘(指向資料夾、懸空、循環)為 `EINVAL`(同 `saveVolIndex`);讀取端(`readTrades`、`summarizeRange`)經 `hasFile` 跟進連結,指向資料夾 `EISDIR`、懸空為缺日.上層為懸空之連結者,讀取端亦為缺日,寫檔端於下載前即拒(R18).
 - 只處理 `日終 + timeGrace ≤ 現在` 之日(`timeGrace` 預設 600000);`dayEnd` 超過最近一個已完整之日者以後者為準.
 - 編號或合約名含逗號、換行者無法存為 CSV,正規化時整筆丟棄並計入 `dropped`.
 - 讀取:欄名不符、欄數不符、時刻欄為空、數值欄不是十進位之有限數字(R17)、無法解壓者拋錯,不靜默略過;半開區間 `[tStart, tEnd)`.檔由本套件寫出,故換行只認 `\n`、不認 BOM:另以他程式改存(CRLF、加 BOM)者欄名不符而拋錯,不處理.
 - 盤點:`Grep "csv.gz|COLS" src`(只應在 `src/trades.mjs`);`Grep "existsSync" src` 應無;`Grep "fs\.[a-zA-Z]+\(" src` 只應有 `src/files.mjs` 之 `statSync`、`readFileSync` 各 1.
-- 測試:`unit-aggregate` A2、A12;`api-download` D3、D4、D18、D26、D30;變異 F01、F02、F06、F08、T82、T83.
+- 盤點:`Grep "hasFile\(|hasSaved\(" src` 之呼叫:`hasSaved` 2 處(`saveTrades`)、`hasFile` 2 處(`readTrades`、`hasSaved` 內).
+- 測試:`unit-aggregate` A2、A12;`api-download` D3、D4、D18、D26、D30、D32;變異 F01、F02、F06、F08、F10~F12、T82、T83、T94、T95.
 
 ### R3 分頁與去重
 
 - 區間為半開 `[tStart, tEnd)`:請求之 `end_timestamp` 為 `tEnd − 1`(交易所之迄為含);回應內範圍外之筆濾除.
-- 依時刻遞增分頁,下一頁自本頁末筆之時刻起(**含**),以 `trade_id` 去重(同毫秒者跨頁不重不漏;以 `String()` 之值比較,與正規化後之編號同一寫法,保留先出現之原物件).時刻不是有限之數字(含數字字串)者略過,判準同 `normalizeTrade`.
-- 整頁皆已見過:該頁已達單頁上限(同一毫秒之筆數不小於 `count`,無從以時刻續頁)⇒ 拋錯(`kind: 'pagingLimit'`,訊息 `too many trades at one timestamp for paging: increase opt.count`,`saveTrades` 列入 `failed` 而不停止);未達上限而仍有後續(伺服器之異常回應)⇒ 前進 1 毫秒.
+- 依時刻遞增分頁,下一頁自本頁各成交時刻之最大者起(**含**;有限數字與十進位之數字字串皆計入〔`tsOf`〕,區間外者不計),以 `trade_id` 去重(同毫秒者跨頁不重不漏;以 `String()` 之值比較,與正規化後之編號同一寫法,保留先出現之原物件).時刻不是有限之數字(含數字字串)者略過,判準同 `normalizeTrade`.
+- 沒有新成交而續頁起點未前進:該頁已達單頁上限且含時刻不可用者(非有限數字亦非數字字串)⇒ 回應格式不符(R4;不能證明為同一時刻之成交過多);已達單頁上限而時刻皆可用(同一毫秒之筆數不小於 `count`,無從以時刻續頁)⇒ 拋錯(`kind: 'pagingLimit'`,訊息 `too many trades at one timestamp for paging: increase opt.count`,`saveTrades` 列入 `failed` 而不停止);未達上限而仍有後續(伺服器之異常回應)⇒ 前進 1 毫秒.
 - `count` 預設 10000(交易所上限),給了而無效(含 20000)改用預設.
-- 盤點:`Grep "seen|has_more|pagingLimit" src/trades.mjs`.
-- 測試:`api-download` D1、D2、D2b、D5、D28;變異 T79、T80.
+- 盤點:`Grep "seen|has_more|pagingLimit|tsOf\(" src/trades.mjs`.
+- 測試:`api-download` D1、D2、D2b、D5、D28、D35;變異 T79、T80、T91~T93、T96、T97.
 
 ### R4 請求之分類與重試(依提案與使用者 2026-11-19 之裁示:請求失敗不算缺、不標註)
 
@@ -62,9 +64,10 @@
 ### R6 節流
 
 - 相鄰兩次請求之起始至少相隔 `minGapMs`(預設 220);同一下載器之並行呼叫共用同一節流,**依呼叫次序取得起始權**(`inTurn`):先依預約之時刻(`nextSlot`)等待,輪到時以「上次實際起始 + `minGapMs` − 現在」重查,不足再等.預約只決定等多久,不足以保證間隔(行程停頓時多個等待同時到期,或前一個晚醒);每次等待各送一次 `throttle`,`wait` 為實際之差,交計時器者進位為整數(計時器捨去小數而早醒).以**單調時鐘**(`timers.mono`)計,不受系統時間往回撥之影響(日終之判定用牆上時鐘 `timers.now`).
+- 起始權一律於 `finally` 交出:某次之等待被拒絕或送出之函數同步拋錯者照原樣拒絕,其後者仍依序起始;前者尚未起始時隨前者起始才交出(不越過);已呼叫送出之函數者即使拋錯亦計為起始,其後者自該時刻起照間隔.
 - 盤點:`Grep "timers\.(sleep|mono)" src`(`request.mjs`:`sleep` 2 處〔節流、重試〕、`mono` 3 處).
 - 重查時鐘讀值早於上次起始者視為間隔已足(單調時鐘不會發生,只在換掉時鐘時),否則永遠等不到:測試中途失敗而還原假時鐘時,測試行程不會結束.
-- 測試:`api-request` Q5、Q11、Q19、Q20、Q22;`api-download` D7;變異 R09、R10、R36~R39、R44.
+- 測試:`api-request` Q5、Q11、Q19、Q20、Q22、Q24、Q25;`api-download` D7;變異 R09、R10、R36~R39、R44~R46.
 
 ### R7 觀察回調 `opt.onTrace`(dspec〈計時器相關函數之觀察回調與測試〉)
 
@@ -76,14 +79,14 @@
 
 ### R8 輸入之檢測(dspec〈輸入參數之檢測機制〉)
 
-- opt 之逐鍵讀取一律經 wsemi `getOptReader`(1.9.91 起只讀一般物件之自有屬性、每鍵只取一次並快取),不自寫讀取函數;**每鍵對呼叫端之 opt 只讀一次**:入口之讀取器給 `keys`(全部業務鍵依序,`debug`、`funLog` 最後),交下層函數者以 `pickOpt` 取自該讀取器之快取(讀取拋錯之鍵仍帶為讀取即拋錯),不把原 opt 再交下去:嚴格之鍵用 `rd.strict`,整數類執行參數用 `rd.int`(`iseint` 判定,通過後以 `cint` 轉數值,`-0` 以 0 計),其餘用 `rd`/`rd.read`;有效數字類(`minDte`)以 `isenum` 判定、必須參數之時間戳以 `iseint` 判定後經 `toNum` 轉數值(數字字串去頭尾空白,`-0` 以 0 計);`opt.debug` 為 `true` 時警告(固定詞彙,不含輸入值;讀取拋錯之鍵亦警告;去重為每個行程每個函數與鍵一次,屬 wsemi 之行為).有執行參數之 `downloadTrades`、`saveTrades` 經 `optReader` 讀:呼叫時未給 `debug`、`funLog` 者沿用建立下載器時所給(`client.log`),給了以呼叫時為準;其餘函數之選項給了而無效即拋,無警告可沿用.
+- opt 之逐鍵讀取一律經 wsemi `getOptReader`(1.9.91 起只讀一般物件之自有屬性、每鍵只取一次並快取),不自寫讀取函數;**每鍵對呼叫端之 opt 只讀一次**:入口之讀取器給 `keys`(全部業務鍵依序,`debug`、`funLog` 最後),交下層函數者以 `pickOpt` 取自該讀取器之快取(讀取拋錯之鍵仍帶為讀取即拋錯;一律以 `Object.defineProperty` 定義為自有屬性,`Object.prototype` 帶同名唯讀屬性時亦成立),不把原 opt 再交下去;`count` 由 `readCount` 檢測,`saveTrades` 於入口檢測一次而以有效之值交各日之 `downloadTrades`,故警告至多一則,全部之日皆略過時亦有:嚴格之鍵用 `rd.strict`,整數類執行參數用 `rd.int`(`iseint` 判定,通過後以 `cint` 轉數值,`-0` 以 0 計),其餘用 `rd`/`rd.read`;有效數字類(`minDte`)以 `isenum` 判定、必須參數之時間戳以 `iseint` 判定後經 `toNum` 轉數值(數字字串去頭尾空白,`-0` 以 0 計);`opt.debug` 為 `true` 時警告(固定詞彙,不含輸入值;讀取拋錯之鍵亦警告;去重為每個行程每個函數與鍵一次,屬 wsemi 之行為).有執行參數之 `downloadTrades`、`saveTrades` 經 `optReader` 讀:呼叫時未給 `debug`、`funLog` 者沿用建立下載器時所給(`client.log`),給了以呼叫時為準;其餘函數之選項給了而無效即拋,無警告可沿用.
 - 必須參數:`currency`、`kind`、`fdTrades`、`fp` 為非空字串(不含 NUL),`fdTrades`、`fp` 另不得為純空白或含純空白之段(`needPath`,wsemi `chkPath` 之 `nonBlank`);`tStart`、`tEnd` 為毫秒時間戳(`iseint` 之 `use: 'timestamp'`,即年份 0000~9999)且 `tEnd > tStart`;`dayStart` 為真實存在之 UTC 日(wsemi `isday`).無效即拋(Promise 者 reject),先於任何連網與寫檔,訊息 `invalid <名稱>: must be <種類>`,不帶輸入值.
 - 嚴格之鍵(dspec〈輸入參數之檢測機制〉K3 例外;以 `rd.strict` 讀,給了而無效或讀取拋錯即拋 `invalid opt.<鍵>: must be <種類>`,不改用預設):`hostHistory`、`hostLive`(下載來源;`readHost`)、`dayEnd`(下載範圍)、`moneyness`、`priceInCoin`、`minDte`(格之歸屬與權利金之意義)、`resolution`(取樣間隔).
 - 給了即拋者(已移除之選項):`proxy`(網路出口;靜默忽略會使原本經代理之請求改為直連),`rd.status` 非 `'absent'`(給了非 `undefined`／`null` 之值,或讀取拋錯)皆拋固定訊息,見 R14.
 - 給了而無效或讀取拋錯改用預設者:`minGapMs`、`retryTimes`、`timeRetry`、`timeRetryMax`、`timeRequest`、`timeGrace`、`netFailTimes`、`count`.
 - **opt 本身(dspec §4 V4,使用者 2026-11-30 裁示丙)**:`undefined`、`null` 視為未給;須為一般物件(原型為 `Object.prototype` 或 `null`).非一般物件(陣列、函數、類別實例、`Map`、自訂原型之物件、原始值)或判型即拋錯(已撤銷之 Proxy)時:讀嚴格之鍵之入口拒(`WDwdataDeribit`、`saveTrades`、`aggregateTrades`/`cellKeyOf`/`summarizeRange`、`downloadVolIndex`/`saveVolIndex`;訊息 `invalid opt: must be a readable object`,由 `rd.strict` 拋,依各入口原通道),只讀執行參數之入口(`makeClient`、`downloadTrades`)各鍵視為未給而用預設、不拋.不改寫呼叫端之物件.
 - 盤點:`Grep "rd\.strict\(|rd\.int\(|rd\.status\(" src` 共 16 處(各檔數:`aggregate.mjs` 3、`opts.mjs` 3、`request.mjs` 5、`trades.mjs` 4、`volIndex.mjs` 1;即 `rd.strict` 6 處——`readHost` 1〔經 `WDwdataDeribit.mjs` 讀 `hostHistory`、`hostLive`〕、`aggregate.mjs` 3、`trades.mjs` 1、`volIndex.mjs` 1;`rd.int` 8 處——`request.mjs` 5、`trades.mjs` 3;`rd.status` 2 處——`rejectProxy`、`pickOpt`);`Grep "readStrict|readInt|function readIntOpt" src`(應無);`Grep "getOptReader\(|optReader\(" src` 之呼叫共 8 處,`getOptReader(` 6 處(`opts.mjs` 之 `optReader` 內 2,`aggregate.mjs`、`request.mjs`、`volIndex.mjs`、`WDwdataDeribit.mjs` 各 1)皆給 `keys`,`optReader(` 2 處(`trades.mjs`);`Grep "need(Str|Path)\('(fp|fdTrades)'" src` 4 處皆為 `needPath`.
-- 測試:`unit-aggregate` A4;`api-request` Q6、Q10、Q23;`api-download` D2、D6、D8、D9、D20~D22、D24;變異 O15~O17、R42、T84~T88、V21、W10~W12、R43、T89、A11~A13、A16~A19、T24、T25、T29、T30、V06、V07、V13、V14、W07、W08、O01~O04、O06~O14、R11~R13(O08 之 `toNum` `-0` 以 0 計經公開函式不可觀察,由 A4 直接核對 `toNum`/`needTs`).
+- 測試:`unit-aggregate` A4;`api-request` Q6、Q10、Q23;`api-download` D2、D6、D8、D9、D20~D22、D24、D34、D36;變異 O15~O18、R42、T84~T88、T98、V21、W10~W12、R43、T89、A11~A13、A16~A19、T24、T25、T29、T30、V06、V07、V13、V14、W07、W08、O01~O04、O06~O14、R11~R13(O08 之 `toNum` `-0` 以 0 計經公開函式不可觀察,由 A4 直接核對 `toNum`/`needTs`).
 - 變更紀錄:2026-12-01(wsemi 1.9.91,第 789 項)自寫之 `readStrict`、`readInt` 改用 `rd.strict`、`rd.int` 並刪除;`readHost` 改經 `rd.strict`、`rejectProxy` 改以 `rd.status` 判定.行為改變:嚴格之鍵讀取拋錯由「視為未給」改為拒;讀嚴格之鍵之入口遇 opt 非一般物件由「讀其屬性/視為未給」改為拒;`proxy` 讀取拋錯由「視為未給」改為拒;執行參數之入口遇非一般物件之 opt 不再讀其屬性(wsemi 1.9.91 `getOptReader` 之改變).
 
 ### R9 彙整(純函式)
@@ -97,9 +100,9 @@
 
 ### R10 波動指數
 
-- 每次回應之 `continuation` 為下一次可直接當迄(含)之時刻,直到無 `continuation`(未給、`null`)、為 0、回應為空,或 `continuation ≥ 本次之迄`(不前進即停止,防無窮續頁);`continuation` 先以 `isenum` 判定並轉為數值才比較與送出(兩個數字字串之比較為字典序),給了而不是者為回應格式不符(R4);點之時刻不是有限之數字(含數字字串)者略過,其後才去重、排序、篩選;某次回應有點而沒有一點之時刻可用者為回應格式不符(不得當成無資料:`saveVolIndex` 會以只有欄名之檔取代既有檔;逐筆成交同,主控 2026-12-29);依時刻去重(重疊之頁)、遞增排序、範圍外之點濾除;區間為半開 `[tStart, tEnd)`(R13),送交易所之 `end_timestamp` 仍為 `tEnd`(交易所之迄為含,此請求形式已實連驗證;不改送 `tEnd − 1` 以免依賴未驗證之邊界行為),恰在 `tEnd` 之點於本端濾除(`p[0] < tEnd`).
+- 每次回應之 `continuation` 為下一次可直接當迄(含)之時刻,直到無 `continuation`(未給、`null`)、為 0、該次沒有任何點,或 `continuation ≥ 本次之迄`(不前進即停止,防無窮續頁);`continuation` 先以 `isenum` 判定並轉為數值才比較與送出(兩個數字字串之比較為字典序),給了而不是者為回應格式不符(R4),此判定先於該次有沒有點;點之時刻不是有限之數字(含數字字串)者略過,其後才去重、排序、篩選;某次回應有點而沒有一點之時刻可用者為回應格式不符(不得當成無資料:`saveVolIndex` 會以只有欄名之檔取代既有檔;逐筆成交同,主控 2026-12-29);依時刻去重(重疊之頁)、遞增排序、範圍外之點濾除;區間為半開 `[tStart, tEnd)`(R13),送交易所之 `end_timestamp` 仍為 `tEnd`(交易所之迄為含,此請求形式已實連驗證;不改送 `tEnd − 1` 以免依賴未驗證之邊界行為),恰在 `tEnd` 之點於本端濾除(`p[0] < tEnd`).
 - `resolution` 預設 3600,秒數(正整數)或 `'1D'`;`saveVolIndex` 先寫暫存檔再改名(R18),回傳之各值先組好才寫檔,整檔重寫,範圍內無資料時為只有欄名之檔.
-- 測試:`api-download` D8(半開邊界、相鄰區間相接、`continuation` 各形)、D10、D17、D19、D27、D29;變異 V02、V03、V09~V12、V15~V20、V22~V24.
+- 測試:`api-download` D8(半開邊界、相鄰區間相接、`continuation` 各形)、D10、D17、D19、D27、D29;變異 V02、V03、V09~V12、V15~V20、V22~V26.
 
 ### R11 測試之配置與守則
 
@@ -171,9 +174,9 @@
 ### R18 寫檔:原子寫入、占用重試、固定訊息
 
 - 套件寫出之檔只有兩種,各一站點:每日檔(`src/trades.mjs` 之 `writeDayFile`,wsemi `fsWriteBufferAtomic`)與波動指數檔(`src/volIndex.mjs` 之 `saveVolIndex`,wsemi `fsWriteTextAtomic`);結果一律經 wsemi `chkFsResult` 轉為拋錯.不自寫暫存檔、改名與清除.
-- **下載前先查位置能否寫**(`src/files.mjs` 之 `chkTarget`;`saveVolIndex` 1 處、`saveTrades` 對範圍內尚無檔之每一日):判準、訊息、錯誤碼同寫檔函數,不能寫即不送請求;寫檔函數於寫檔當下另查一次(兩者之間位置可能改變).最末段為空、`.`、`..` 或只有磁碟代號者,與 Windows 上不得建立之名稱(wsemi `chkPath` 之 `winName`,以絕對路徑判)無 `code`.不用 wsemi `fsChkFileTarget`:它回說明字串而無錯誤碼,且拒收寫檔函數照寫之帶副檔名保留名(如 `con.csv`),會改變既有行為.檔名含不合法字元或過長者不先查,仍於寫檔時失敗(`ENOENT`).
+- **下載前先查位置能否寫**(`src/files.mjs` 之 `chkTarget`;`saveVolIndex` 1 處、`saveTrades` 對範圍內尚無檔之每一日):判準、訊息、錯誤碼同寫檔函數,不能寫即不送請求;最近之既存上層由 `chkParent` 以原路徑之 `path.dirname` 逐層交作業系統判定(不先化簡 `..`:`連結/..` 於 POSIX 為連結所指之上層,Windows 先以字面消去),某層跟進連結為不存在而其本身為連結(懸空)者 `ENOENT`;寫檔函數於寫檔當下另查一次(兩者之間位置可能改變).最末段為空、`.`、`..` 或只有磁碟代號者,與 Windows 上不得建立之名稱(wsemi `chkPath` 之 `winName`,以絕對路徑判)無 `code`.不用 wsemi `fsChkFileTarget`:它回說明字串而無錯誤碼,且拒收寫檔函數照寫之帶副檔名保留名(如 `con.csv`),會改變既有行為.檔名含不合法字元或過長者不先查,仍於寫檔時失敗(`ENOENT`).
 - 暫存檔在同資料夾,名為 `<檔名>.<pid>-<時間>-<隨機碼>.tmp`,每次寫入各異:同一行程之多個執行緒(`process.pid` 相同、模組層之序號各自自 1 起)存同一檔時不共用暫存檔.只以 `pid` 或 `pid` 加序號命名者會互相改走對方之檔(得 `ENOENT`,或存下對方之內容).
 - 改名遇占用類錯誤(`EPERM`、`EBUSY`、`EACCES`)重試至多 3 次(50、100、150 毫秒,同步等待);重試用盡、磁碟已滿等 ⇒ 拋固定訊息(`failed to write the trade file`、`failed to write the volatility index file`),只帶 `code`(系統錯誤碼;`wsemi` 1.9.128 起,位置為資料夾者 `EISDIR`、為連結者 `EINVAL`、上層為檔案者 `ENOTDIR`,原依序為無、無、`EEXIST`;Windows 上路徑含保留裝置名或以點、空白結尾之名稱者拒寫,無 `code`),不帶路徑、無 `kind`;目標維持原內容,暫存檔清除(清除亦重試;仍被占用者留下).
 - 兩方同時寫同一檔:結果為其中一方之完整內容;互搶目標仍可能於重試用盡時失敗(占用類),不保證雙方皆成功.
-- 盤點:`Grep "fsWrite|chkFsResult\(" src`(`import` 之外只應有上列兩處,與 `src/files.mjs` 之 `chkFsResult(fsGetEntryKind(fp), msg)`);`Grep "writeFileSync|renameSync|unlinkSync|mkdirSync|\.tmp" src` 應無.
-- 測試:`api-download` D4(年份夾之位置為檔案,`ENOTDIR`)、D17(波動指數:短暫占用、持續占用、位置為資料夾〔`EISDIR`〕)、D18(每日檔:短暫占用、持續占用且首次清除亦被占用、下次執行補存)、D19(兩個執行緒同時存同一檔,`test/tools/volWorker.mjs`:每輪於改名前會合並回報等不到對方之次數,先斷言該次數為 0〔到場計數在一前一後執行時亦滿,不足以證明同時〕,再斷言 0 次 `ENOENT` 而非 0 次失敗);D23(下載前即拒、寫檔當下另查);變異 F03~F05、F07、T28、T78、V15、V16(T28、V16 之直接寫入照常建立上層資料夾,只改「非原子、不重試」一項).占用以真的開著檔重現(Windows;其他平台改名不受開檔影響,改拋同形之錯誤).
+- 盤點:`Grep "fsWrite|chkFsResult\(" src`(`import` 之外只應有上列兩處,與 `src/files.mjs` 之 `chkFsResult(fsGetEntryKind(…), msg)` 3 處);`Grep "writeFileSync|renameSync|unlinkSync|mkdirSync|\.tmp" src` 應無.
+- 測試:`api-download` D4(年份夾之位置為檔案,`ENOTDIR`)、D17(波動指數:短暫占用、持續占用、位置為資料夾〔`EISDIR`〕)、D18(每日檔:短暫占用、持續占用且首次清除亦被占用、下次執行補存)、D19(兩個執行緒同時存同一檔,`test/tools/volWorker.mjs`:每輪於改名前會合並回報等不到對方之次數,先斷言該次數為 0〔到場計數在一前一後執行時亦滿,不足以證明同時〕,再斷言 0 次 `ENOENT` 而非 0 次失敗);D23(下載前即拒、寫檔當下另查)、D31(上層為懸空之連結)、D33(路徑含 `..`;先化簡 `..` 之改法只在 POSIX 可觀察,故不列入變異表,改本處時須於 Windows 與 Linux 各跑一次);變異 F03~F05、F07、F09、F13、T28、T78、V15、V16(T28、V16 之直接寫入照常建立上層資料夾,只改「非原子、不重試」一項).占用以真的開著檔重現(Windows;其他平台改名不受開檔影響,改拋同形之錯誤).

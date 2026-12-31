@@ -119,6 +119,7 @@ let makeClient = (opt = {}) => {
 
     //inTurn, 依呼叫次序取得起始權後執行send並回傳其結果: 先依預約之時刻等待, 輪到時以單調時鐘重查與上次實際起始之間隔, 不足再等
     //預約之時刻只決定等多久, 不足以保證間隔: 事件迴圈停頓時多個等待同時到期, 或計時器晚醒使前一個起始較預約晚
+    //起始權一律於finally交出: 等待被拒絕或send同步拋錯者照原樣拒絕, 其後者不得因而永遠等不到; 已呼叫send者即使拋錯亦計為起始, 其後者自該時刻起照間隔
     let inTurn = async (send) => {
         let now = timers.mono()
         let at = Math.max(now, nextSlot)
@@ -128,20 +129,27 @@ let makeClient = (opt = {}) => {
         turn = new Promise((resolve) => {
             started = resolve
         })
-        if (at > now) {
-            await waitGap(at - now)
+        try {
+            if (at > now) {
+                await waitGap(at - now)
+            }
+            await before
+            let wait = leftGap()
+            while (wait > 0) {
+                await waitGap(wait)
+                wait = leftGap()
+            }
+            try {
+                return send()
+            }
+            finally {
+                lastStart = timers.mono() //於送出之後取, 不早於實際起始
+                nextSlot = Math.max(nextSlot, lastStart + minGapMs)
+            }
         }
-        await before
-        let wait = leftGap()
-        while (wait > 0) {
-            await waitGap(wait)
-            wait = leftGap()
+        finally {
+            started(before) //前者尚未起始(本次於等待時即被拒絕)者, 隨前者起始才交出, 其後者不越過
         }
-        let res = send()
-        lastStart = timers.mono() //於送出之後取, 不早於實際起始
-        nextSlot = Math.max(nextSlot, lastStart + minGapMs)
-        started()
-        return res
     }
 
     //once, 送出一次GET; 自送出至收完回應超過timeRequest即中止, 任何HTTP狀態皆回傳而不拋

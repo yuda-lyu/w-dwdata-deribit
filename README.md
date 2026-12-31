@@ -98,7 +98,7 @@ console.log(s.total, s.pcr, s.atmIv)
 
 | 函式 | 作用 |
 |---|---|
-| `downloadTrades(currency, kind, tStart, tEnd, opt)` | 下載區間內之全部成交：依時刻遞增分頁，下一頁自本頁末筆之時刻起(含)並以 `trade_id` 去重(以字串比較，數字 `5` 與字串 `'5'` 為同一筆，保留先出現者)；時刻不是有限之數字(含數字字串)之成交略過；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於 `opt.count`)即無從以時刻續頁，拋錯(`kind: 'pagingLimit'`)。`tStart` 早於交易所供應範圍者拋錯(`kind: 'outOfRange'`)，見〈History range〉。回 `{ trades, pages }` |
+| `downloadTrades(currency, kind, tStart, tEnd, opt)` | 下載區間內之全部成交：依時刻遞增分頁，下一頁自本頁最晚之時刻起(含；時刻為十進位之數字字串者亦計入)並以 `trade_id` 去重(以字串比較，數字 `5` 與字串 `'5'` 為同一筆，保留先出現者)；時刻不是有限之數字(含數字字串)之成交略過；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於 `opt.count`)即無從以時刻續頁，拋錯(`kind: 'pagingLimit'`；該頁含時刻不可用之成交者為 `'invalidResponse'`)。`tStart` 早於交易所供應範圍者拋錯(`kind: 'outOfRange'`)，見〈History range〉。回 `{ trades, pages }` |
 | `getTradesStart(currency, kind)` | 查詢交易所現存之最早一筆成交之毫秒時間戳(送 1 次請求)；沒有任何成交回 `null`。見〈History range〉 |
 | `saveTrades(currency, kind, fdTrades, dayStart, opt)` | 逐 UTC 日下載並存檔，每一組 `currency`、`kind` 各用一個資料夾(見〈Storage layout〉)；已有檔之日不重抓(不送請求，亦不比對內容)；只處理日終 + `opt.timeGrace`(預設 10 分鐘)不晚於現在之日；早於交易所供應範圍之日不寫檔，列入 `failed`。回 `{ days, saved, skipped, failed, halted }` |
 | `readTrades(fdTrades, tStart, tEnd)` | 自每日檔讀區間內之成交(可跨日)，另回尚無檔之 UTC 日 `missingDays`；檔案存在而讀不到或損毀者拋錯，見〈Storage layout〉。回 `{ trades, missingDays }` |
@@ -173,7 +173,7 @@ listEmpty()
 
 | 函式 | 選項 | 預設 | 說明 |
 |---|---|---|---|
-| `downloadTrades`、`saveTrades` | `count` | 10000 | 單頁筆數(1 ~ 10000，交易所上限 10000)，給了而無效改用預設 |
+| `downloadTrades`、`saveTrades` | `count` | 10000 | 單頁筆數(1 ~ 10000，交易所上限 10000)，給了而無效改用預設；`saveTrades` 於下載前檢測一次，警告至多一則 |
 | `downloadTrades`、`saveTrades` | `debug`、`funLog` | 建立下載器時所給 | 同上表，給了者以呼叫時為準；其餘函式之選項給了而無效即拋，沒有警告可輸出 |
 | `saveTrades` | `dayEnd` | 最近一個已完整之日 | 迄日(含，UTC)；決定下載範圍：給了而無效即拋；超過最近一個已完整之日者以後者為準 |
 | `saveTrades` | `timeGrace` | 600000 | 日終後之寬限(毫秒)，給了而無效改用預設 |
@@ -202,6 +202,7 @@ listEmpty()
 - **檔存在 = 該日已完整下載**：先寫暫存檔再改名(見下)；交易所供應範圍內沒有成交之日照樣寫出只有欄名之檔(該範圍內「空」是有效之回答，不標註為無數據)，早於供應範圍之日不寫檔(見〈History range〉)。要重抓某日，刪除該日之檔。
 - 損毀之每日檔(欄名不符、欄數不符、時刻欄為空、任一數值欄〔`ts`、`amount`、`price`、`iv`、`index`、`mark`〕有值而不是十進位之有限數字、無法解壓)於 `readTrades`、`summarizeRange` 時拋錯，不靜默略過。
 - **「沒有檔」只指該位置什麼都沒有**：每日檔之位置為資料夾、上層為檔案，或讀不到(如無權限)者不算沒有檔。`readTrades`、`summarizeRange` 拋錯(訊息 `failed to read the trade file`)，`saveTrades` 於送出任何請求之前 reject(訊息 `failed to write the trade file`)，兩者皆固定訊息而不帶路徑，錯誤碼設於 `code`(如 `EISDIR`、`ENOTDIR`、`EACCES`)。
+- **連結**：每日檔之位置為連結者，指向檔案時視為已有檔；指向資料夾時，讀取之 `code` 為 `EISDIR`，`saveTrades` 為 `EINVAL`。懸空之連結(每日檔之位置或其上層)於讀取時視為沒有檔，存檔時於送出請求之前 reject(`code` 依序為 `EINVAL`、`ENOENT`)。
 - 波動指數為單一 CSV(欄 `ts,open,high,low,close`)，路徑由使用端指定。
 - **寫檔**：每日檔與波動指數檔皆先寫同資料夾之暫存檔(`<檔名>.<pid>-<時間>-<隨機碼>.tmp`，每次寫入各用各的，多個執行緒或行程同時寫同一檔不互相干擾)，再以改名取代目標，故讀取端不會讀到寫到一半之檔。目標檔或暫存檔被其他程式短暫開著(如防毒掃描)時，改名重試至多 3 次(同步等待合計約 0.3 秒)；仍寫不成即為〈Retry, failure and stop〉之寫入錯誤，目標維持原內容。暫存檔於失敗時清除；行程於寫入中被強制終止，或清除時該檔仍被占用者會留下 `.tmp` 檔，可直接刪除，不影響讀取。
 
@@ -210,10 +211,10 @@ listEmpty()
 抓與用分開：本套件只負責抓與重試；請求失敗不算缺數據、不標註、不寫檔，下次執行再抓。
 
 - **重試**：每次請求失敗時重試 `retryTimes` 次，第 i 次前等待 `timeRetry × 3^(i−1)` 毫秒(不超過 `timeRetryMax`)。重試之情形：連線錯誤(`network`)、逾時(`timeout`)、HTTP 5xx(含 503 維護 `maintenance`)、HTTP 429 或錯誤代碼 10028(流量限制 `rateLimited`，HTTP 200 而帶此代碼者亦同)、HTTP 2xx 而回應無 `result`(`invalidResponse`，如代理之 HTML 頁面)；400(`badRequest`)與其餘 4xx、3xx 不重試(轉址不跟隨)。回應之 `Retry-After` 不讀，等待只依上式。請求成功時不多送請求、不多等待。
-- **回應有 `result` 而內容之格式不符**(成交或波動指數之資料不是陣列、該次所回之成交或點沒有一筆之時刻是有限之數字、最早成交之時刻無效、`continuation` 給了而不是有限數字或十進位之數字字串)：`kind` 亦為 `invalidResponse`，但不重試；`httpStatus`、`attempts` 為該次回應之實際狀態碼與嘗試次數。
+- **回應有 `result` 而內容之格式不符**(成交或波動指數之資料不是陣列、該次所回之成交或點沒有一筆之時刻是有限之數字、最早成交之時刻無效、`continuation` 給了而不是有限數字或十進位之數字字串〔該次沒有任何點者亦同〕、某頁已達單頁上限而沒有新成交且含時刻不可用之成交)：`kind` 亦為 `invalidResponse`，但不重試；`httpStatus`、`attempts` 為該次回應之實際狀態碼與嘗試次數。
 - **失敗物件**：重試用盡後 reject 之 `Error` 帶 `kind`、`httpStatus`、`code`(回應內之錯誤代碼，無則 `null`)、`attempts`；訊息為 `request failed: kind[…] status[…] attempts[…]`，不帶網址與參數。
 - **`saveTrades` 之失敗與停止**：請求失敗之日不寫檔，列入 `failed: [{ day, kind, httpStatus, attempts }]`。停止本次執行之後續請求(續送會白等或延長限制)：維護(503)或流量限制用盡重試；連續 `netFailTimes` 日皆為連線層失敗(`network`、`timeout`；中間有成功之日，或以其餘種類失敗之日者歸零)。`halted` 為停止之原因(`'maintenance'`、`'rateLimited'`、`'network'`，未停止為 `null`)，未送之日列入 `failed`(`kind: 'notRequested'`、`attempts: 0`)。5xx 用盡、回應格式不符、單頁上限(`pagingLimit`)、早於供應範圍(`outOfRange`，非請求失敗，`attempts: 0`)之日只列入 `failed`，不停止。
-- **檔案寫入之錯誤**(磁碟已滿、無權限等)不屬請求失敗：`saveTrades` 直接 reject(訊息 `failed to write the trade file`)，其後之日不處理，已存之日保留，下次執行再補；`saveVolIndex` 亦 reject(訊息 `failed to write the volatility index file`)。訊息固定而不帶路徑，錯誤碼設於錯誤之 `code`，沒有 `kind`：系統錯誤碼(如 `ENOSPC`、`EPERM`)，目標之位置已是資料夾者為 `EISDIR`、已是連結者為 `EINVAL`、上層為檔案者為 `ENOTDIR`。於 Windows，路徑之任一段為保留裝置名(如 `NUL`、`CON`)或以點、空白結尾者不寫入，沒有 `code`。這些位置之問題於下載前即檢查(`saveTrades` 檢查範圍內全部之日，任一日不合即整個 reject)，寫檔當下再查一次。
+- **檔案寫入之錯誤**(磁碟已滿、無權限等)不屬請求失敗：`saveTrades` 直接 reject(訊息 `failed to write the trade file`)，其後之日不處理，已存之日保留，下次執行再補；`saveVolIndex` 亦 reject(訊息 `failed to write the volatility index file`)。訊息固定而不帶路徑，錯誤碼設於錯誤之 `code`，沒有 `kind`：系統錯誤碼(如 `ENOSPC`、`EPERM`)，目標之位置已是資料夾者為 `EISDIR`、已是連結者為 `EINVAL`(`saveTrades` 之指向檔案者除外，視為已有檔)、上層為檔案者為 `ENOTDIR`、上層為懸空之連結者為 `ENOENT`。於 Windows，路徑之任一段為保留裝置名(如 `NUL`、`CON`)或以點、空白結尾者不寫入，沒有 `code`。這些位置之問題於下載前即檢查(`saveTrades` 檢查範圍內全部之日，任一日不合即整個 reject)，寫檔當下再查一次。
 
 ## Throttle
 
@@ -257,6 +258,22 @@ npm test
 測試以本機假伺服器(只聽 127.0.0.1 之系統配發埠)與假時鐘進行，不連外。
 
 ## Breaking changes
+
+### 晚於 1.0.34
+
+有效之輸入與合於格式之回應、檔案，結果不變。
+
+| 函式 | 情形 | 改前 | 改後 | 使用端怎麼改 |
+|---|---|---|---|---|
+| `saveTrades`、`saveVolIndex` | 輸出位置之上層為懸空之連結 | 送出請求之後才 reject(`code: 'ENOENT'`) | 送出任何請求之前即 reject(訊息與 `code` 不變) | 不必改 |
+| `saveTrades` | 某日之檔案位置為指向資料夾之連結，或互相指向之連結 | `code` 依序為 `EISDIR`、`ELOOP` | `code: 'EINVAL'`(同 `saveVolIndex`) | 以 `code` 判斷者改看 `EINVAL` |
+| `saveVolIndex`(Windows 以外) | `fp` 含「連結`/..`」 | 下載前依字面消去 `..` 後之位置檢查 | 依作業系統解析之位置檢查(同寫檔) | 不必改 |
+| `downloadVolIndex`、`saveVolIndex` | 某次回應沒有任何點，而 `continuation` 給了卻不是有限數字或十進位之數字字串 | 當成沒有後續 | reject `kind: 'invalidResponse'` | 依 `kind` 處置，稍後重抓 |
+| `downloadTrades`、`saveTrades` | 某頁較晚之成交時刻為數字字串 | 自最晚之數字時刻續頁；該頁已達單頁上限者可得 `pagingLimit` | 自該頁最晚之時刻(含數字字串)續頁 | 曾因此列入 `failed` 之日再執行一次 |
+| `downloadTrades`、`saveTrades` | 某頁已達單頁上限而沒有新成交，且含時刻不可用之成交 | `kind: 'pagingLimit'` | `kind: 'invalidResponse'` | 依 `kind` 處置 |
+| `saveTrades` | `opt.count` 給了而無效或讀取即拋錯，且 `debug: true` | 有日須下載時才警告 | 呼叫時即警告一則，全部之日皆略過者亦同 | 不必改 |
+| 並行呼叫 | 某次請求於送出之前即拋錯 | 其後之呼叫不再起始 | 只有該次 reject，其後之呼叫照 `minGapMs` 起始 | 不必改 |
+| `WDwdataDeribit`、`downloadTrades`、`saveTrades` | `Object.prototype` 帶與選項同名之唯讀屬性 | 拋(reject) `TypeError` | 所給之選項照常生效 | 不必改 |
 
 ### 晚於 1.0.33
 

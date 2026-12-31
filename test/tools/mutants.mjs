@@ -50,7 +50,7 @@ let M = [
     { id: 'R34', file: 'src/request.mjs', edits: [[`return { status: r.status, json, err: null, aborted: false }`, `return { status: r.status, json, err: null, aborted: false, after: Number(r.headers && r.headers.get('retry-after')) * 1000 }`], [`let w = timeRetry === 0 ? 0 : Math.min(`, `let w = r.after > 0 ? r.after : Math.min(`]], note: '改為依Retry-After等待' },
     { id: 'R35', file: 'src/request.mjs', find: `headers: { Accept: 'application/json' },`, replace: ``, note: '不帶Accept標頭' },
     { id: 'R36', file: 'src/request.mjs', find: `while (wait > 0) {`, replace: `while (false) {`, note: '節流等待後不重查間隔' },
-    { id: 'R37', file: 'src/request.mjs', find: `        await before\n`, replace: ``, note: '節流不等前一個呼叫起始' },
+    { id: 'R37', file: 'src/request.mjs', find: `            await before\n`, replace: ``, note: '節流不等前一個呼叫起始' },
     { id: 'R38', file: 'src/request.mjs', find: `nextSlot = Math.max(nextSlot, lastStart + minGapMs)`, replace: ``, note: '預約之時刻不隨實際起始後移(晚醒後多送一次throttle)' },
     { id: 'R39', file: 'src/request.mjs', find: `timers.sleep(Math.ceil(wait))`, replace: `timers.sleep(wait)`, note: '節流之等待不進位' },
     { id: 'R40', file: 'src/request.mjs', find: `timeRetry === 0 ? 0 : `, replace: ``, note: 'timeRetry為0而次方溢位時等待為NaN' },
@@ -58,6 +58,9 @@ let M = [
     { id: 'R42', file: 'src/request.mjs', find: `funLog: rd.read('funLog') }`, replace: `funLog: rd.funLog }`, note: '建立時未開debug者之funLog不供呼叫時沿用' },
     { id: 'R43', file: 'src/request.mjs', find: `{ use: 'count' }, 'an integer between 0 and 4294967295')`, replace: `{ use: 'count' }, 'a non-negative integer')`, note: 'retryTimes之警告不寫明上限' },
     { id: 'R44', file: 'src/request.mjs', find: `gone < 0 ? 0 : `, replace: ``, note: '時鐘讀值早於上次起始時反覆等待' },
+    { id: 'R45', file: 'src/request.mjs', find: `            started(before) //`, replace: `            started() //`, note: '等待被拒絕者於前者尚未起始時即交出起始權(後者越過)' },
+    { id: 'R46', file: 'src/request.mjs', edits: [[`            try {\n                return send()\n            }\n            finally {\n                lastStart = timers.mono() //於送出之後取, 不早於實際起始\n                nextSlot = Math.max(nextSlot, lastStart + minGapMs)\n            }\n        }\n        finally {\n            started(before) //前者尚未起始(本次於等待時即被拒絕)者, 隨前者起始才交出, 其後者不越過\n        }\n`, `            let res = send()\n            lastStart = timers.mono()\n            nextSlot = Math.max(nextSlot, lastStart + minGapMs)\n            started()\n            return res\n        }\n        finally {\n        }\n`]], note: '送出同步拋錯或等待被拒絕時不交出起始權(改回舊寫法)' },
+    { id: 'R47', file: 'src/request.mjs', edits: [[`            try {\n                return send()\n            }\n            finally {\n                lastStart = timers.mono() //於送出之後取, 不早於實際起始\n                nextSlot = Math.max(nextSlot, lastStart + minGapMs)\n            }\n`, `            let res = send()\n            lastStart = timers.mono()\n            nextSlot = Math.max(nextSlot, lastStart + minGapMs)\n            return res\n`]], note: '送出同步拋錯者不計為起始(後者之間隔不足)' },
     { id: 'Q01', file: 'src/request.mjs', find: `.replace(/%3A/g, ':')`, replace: ``, note: '查詢字串之冒號被編碼' },
     { id: 'Q02', file: 'src/request.mjs', find: `.replace(/%24/g, '$')`, replace: ``, note: '查詢字串之$被編碼' },
     { id: 'Q03', file: 'src/request.mjs', find: `.replace(/%2C/g, ',')`, replace: ``, note: '查詢字串之逗號被編碼' },
@@ -71,11 +74,11 @@ let M = [
     //trades.mjs
     { id: 'T01', file: 'src/trades.mjs', find: `if (!seen.has(id)) {`, replace: `if (true) {`, note: '不以編號去重' },
     { id: 'T02', file: 'src/trades.mjs', find: `let endInc = b - 1`, replace: `let endInc = b`, note: '迄點納入' },
-    { id: 'T03', file: 'src/trades.mjs', find: `t.timestamp < a || `, replace: `t.timestamp <= a || `, note: '起點不納入' },
+    { id: 'T03', file: 'src/trades.mjs', find: `ts === null || ts < a || `, replace: `ts === null || ts <= a || `, note: '起點不納入' },
     { id: 'T04', file: 'src/trades.mjs', find: `            cur = last\n`, replace: `            cur = last + 1\n`, note: '下一頁自末筆時刻之後起(同毫秒者漏)' },
     { id: 'T05', file: 'src/trades.mjs', find: `res.trades.length >= count`, replace: `res.trades.length > count`, note: '單頁上限之判定' },
     { id: 'T06', file: 'src/trades.mjs', find: `e.kind = 'pagingLimit'`, replace: `e.kind = 'paging'`, note: 'pagingLimit之kind' },
-    { id: 'T07', file: 'src/trades.mjs', find: `if (hasFile(fp, MSG_WRITE)) {`, replace: `if (false) {`, note: '已有檔仍重抓' },
+    { id: 'T07', file: 'src/trades.mjs', find: `if (hasSaved(fp, MSG_WRITE)) {`, replace: `if (false) {`, note: '已有檔仍重抓' },
     { id: 'T08', file: 'src/trades.mjs', find: `dayOfTs(timers.now() - timeGrace)`, replace: `dayOfTs(timers.now())`, note: '日終不計寬限' },
     { id: 'T09', file: 'src/trades.mjs', find: `timeGrace), -1)`, replace: `timeGrace), 0)`, note: '含未結束之日' },
     { id: 'T10', file: 'src/trades.mjs', find: `if (e.kind === 'maintenance' || e.kind === 'rateLimited') {`, replace: `if (e.kind === 'maintenance') {`, note: '流量限制不停止' },
@@ -95,7 +98,7 @@ let M = [
     { id: 'T24', file: 'src/trades.mjs', find: `'timeGrace', 600000,`, replace: `'timeGrace', 0,`, note: '預設寬限' },
     { id: 'T25', file: 'src/trades.mjs', find: `'netFailTimes', 3,`, replace: `'netFailTimes', 2,`, note: '預設netFailTimes' },
     { id: 'T26', file: 'src/trades.mjs', find: `dayEnd === null || dayEnd > lastDone ? lastDone : dayEnd`, replace: `dayEnd === null ? lastDone : dayEnd`, note: '迄日可超過已完整之日' },
-    { id: 'T31', file: 'src/trades.mjs', find: `dayEnd > lastDone ? lastDone : dayEnd`, replace: `dayEnd < lastDone ? lastDone : dayEnd`, note: '迄日取較晚者' },
+    { id: 'T31', file: 'src/trades.mjs', find: `dayEnd > lastDone ? lastDone : dayEnd`, replace: `dayEnd < lastDone ? lastDone : dayEnd`, bail: true, note: '迄日取較晚者' },
     { id: 'T32', file: 'src/trades.mjs', find: `let days = getTimeBetween(dayStart, dayLast, 'days')`, replace: `let days = dayStart === dayLast ? [] : getTimeBetween(dayStart, dayLast, 'days')`, note: 'saveTrades之起訖同日得空清單(wsemi 1.9.97前之語意)' },
     { id: 'T33', file: 'src/trades.mjs', find: `of getTimeBetween(dayOfTs(a), dayOfTs(b - 1), 'days')) {`, replace: `of (dayOfTs(a) === dayOfTs(b - 1) ? [] : getTimeBetween(dayOfTs(a), dayOfTs(b - 1), 'days'))) {`, note: 'readTrades之起訖同日得空清單' },
     { id: 'T34', file: 'src/trades.mjs', find: `if (!isday(dayStart)) {`, replace: `if (false) {`, note: 'dayStart不檢測' },
@@ -108,15 +111,23 @@ let M = [
     { id: 'T28', file: 'src/trades.mjs', edits: [[`chkFsResult(fsWriteBufferAtomic(fp, zlib.gzipSync(Buffer.from(csvOfTrades(rows), 'utf8'))), MSG_WRITE)`, `fs.mkdirSync(path.dirname(fp), { recursive: true })\n    fs.writeFileSync(fp, zlib.gzipSync(Buffer.from(csvOfTrades(rows), 'utf8')))`], [`import path from 'path'\n`, `import fs from 'fs'\nimport path from 'path'\n`]], note: '日檔直接寫入目標(非原子、不重試;上層資料夾照常建立)' },
     { id: 'T78', file: 'src/trades.mjs', find: `chkFsResult(fsWriteBufferAtomic(fp, zlib.gzipSync(Buffer.from(csvOfTrades(rows), 'utf8'))), MSG_WRITE)`, replace: `fsWriteBufferAtomic(fp, zlib.gzipSync(Buffer.from(csvOfTrades(rows), 'utf8')))`, note: '日檔寫入失敗不拋錯(列入saved)' },
     { id: 'T79', file: 'src/trades.mjs', find: `let id = String(t.trade_id) //與`, replace: `let id = t.trade_id //與`, note: '去重分數字與字串編號' },
-    { id: 'T80', file: 'src/trades.mjs', find: `!Number.isFinite(t.timestamp) || t.timestamp < a`, replace: `t.timestamp < a`, note: '成交時刻為數字字串照收' },
+    { id: 'T80', file: 'src/trades.mjs', find: `            if (typeof t.timestamp === 'string') { //`, replace: `            if (false) { //`, note: '成交時刻為數字字串照收' },
     { id: 'T90', file: 'src/trades.mjs', find: `res.trades.length > 0 && !res.trades.some(`, replace: `false && !res.trades.some(`, note: '全部之成交時刻皆不可用時當成無成交' },
+    { id: 'T91', file: 'src/trades.mjs', find: `            last = Math.max(last, ts)\n`, replace: `            last = typeof t.timestamp === 'string' ? last : Math.max(last, ts)\n`, note: '續頁起點不計數字字串之時刻(改回舊寫法)' },
+    { id: 'T92', file: 'src/trades.mjs', find: `if (fresh === 0 && last === cur) {`, replace: `if (fresh === 0) {`, note: '沒有新成交而起點有前進時不續頁' },
+    { id: 'T93', file: 'src/trades.mjs', find: `if (res.trades.some((t) => tsOf(t) === null)) {`, replace: `if (false) {`, note: '含時刻不可用者說成同一時刻之成交過多(改回舊寫法)' },
+    { id: 'T96', file: 'src/trades.mjs', find: `last = Math.max(last, ts)`, replace: `last = ts`, note: '續頁起點取最後一筆而非最大者' },
+    { id: 'T97', file: 'src/trades.mjs', find: `ts < a || ts > endInc) {`, replace: `ts < a || (typeof t.timestamp === 'number' && ts > endInc)) {`, note: '區間外之字串時刻作為續頁起點(提前結束而漏)' },
+    { id: 'T94', file: 'src/trades.mjs', find: `if (!hasSaved(fp, MSG_WRITE)) {`, replace: `if (!hasFile(fp, MSG_WRITE)) {`, note: '下載前不先判每日檔之位置為連結(改回舊寫法)' },
+    { id: 'T95', file: 'src/trades.mjs', find: `if (hasSaved(fp, MSG_WRITE)) {`, replace: `if (hasFile(fp, MSG_WRITE)) {`, note: '輪到該日時不先判連結(改回舊寫法)' },
+    { id: 'T98', file: 'src/trades.mjs', edits: [[`let count = readCount(pickOpt(rd, ['count', 'debug', 'funLog']), client.log)`, `let optDl = pickOpt(rd, ['count', 'debug', 'funLog'])`], [`t + DAY, { count }, getStart)`, `t + DAY, optDl, getStart)`]], note: 'count不於入口檢測(改回舊寫法: 全部略過時不警告)' },
     { id: 'T81', file: 'src/trades.mjs', find: `(v === '' ? null : req(v))`, replace: `(v === '' ? null : Number(v))`, note: '時刻以外之數值欄不檢測' },
     { id: 'T82', file: 'src/trades.mjs', find: `            chkTarget(fp, MSG_WRITE)\n`, replace: ``, note: 'saveTrades不先查檔案位置能否寫' },
     { id: 'T83', file: 'src/trades.mjs', find: `for (let day of days) { //先於`, replace: `for (let day of []) { //先於`, note: 'saveTrades不於下載前查全部日之檔案位置' },
     { id: 'T84', file: 'src/trades.mjs', find: `    needPath('fdTrades', fdTrades)\n    if (!isday`, replace: `    needStr('fdTrades', fdTrades)\n    if (!isday`, note: 'saveTrades收純空白之資料夾' },
     { id: 'T85', file: 'src/trades.mjs', find: `    needPath('fdTrades', fdTrades)\n    let [a, b]`, replace: `    needStr('fdTrades', fdTrades)\n    let [a, b]`, note: 'readTrades收純空白之資料夾' },
     { id: 'T86', file: 'src/trades.mjs', find: `pickOpt(rd, ['count', 'debug', 'funLog'])`, replace: `{ count: rd.read('count'), debug: rd.debug, funLog: rd.funLog }`, note: 'saveTrades之count讀取拋錯時不警告' },
-    { id: 'T87', file: 'src/trades.mjs', find: `opt, ['count'], client.log)`, replace: `opt, ['count'], null)`, note: 'downloadTrades不沿用建立時之debug、funLog' },
+    { id: 'T87', file: 'src/trades.mjs', find: `let count = readCount(opt, client.log)`, replace: `let count = readCount(opt, null)`, note: 'downloadTrades不沿用建立時之debug、funLog' },
     { id: 'T88', file: 'src/trades.mjs', find: `'netFailTimes', 'count'], client.log)`, replace: `'netFailTimes', 'count'], null)`, note: 'saveTrades不沿用建立時之debug、funLog' },
     { id: 'T89', file: 'src/trades.mjs', find: `{ use: 'count' }, 'an integer between 0 and 4294967295')`, replace: `{ use: 'count' }, 'a non-negative integer')`, note: 'netFailTimes之警告不寫明上限' },
     { id: 'T29', file: 'src/trades.mjs', find: `let dayEnd = rd.strict(`, replace: `let dayEnd = rd.status('dayEnd') === 'unreadable' ? null : rd.strict(`, note: 'dayEnd讀取拋錯改用預設(V4鍵層)' },
@@ -151,7 +162,7 @@ let M = [
     { id: 'T65', file: 'src/trades.mjs', find: `if (d.trades.length === 0 && start >= t) {`, replace: `if (false) {`, note: '界線當日回空寫成0筆檔' },
     { id: 'T66', file: 'src/trades.mjs', find: `d.trades.length === 0 && start >= t`, replace: `d.trades.length === 0 && start > t`, note: '最早成交恰在00:00而回空寫成0筆檔' },
     { id: 'T67', file: 'src/trades.mjs', find: `if (d.trades.length === 0 && start >= t) {`, replace: `if (start >= t) {`, note: '界線當日有成交仍判outOfRange' },
-    { id: 'T68', file: 'src/trades.mjs', find: `t + DAY, optDl, getStart)`, replace: `t + DAY, optDl)`, note: 'saveTrades不把查詢結果給downloadTrades' },
+    { id: 'T68', file: 'src/trades.mjs', find: `t + DAY, { count }, getStart)`, replace: `t + DAY, { count })`, note: 'saveTrades不把查詢結果給downloadTrades' },
     { id: 'T69', file: 'src/trades.mjs', find: `r.failed.push({ day, kind: 'outOfRange', httpStatus: null, attempts: 0 })`, replace: `r.failed.push({ day, kind: 'outOfRange', httpStatus: 200, attempts: 0 })`, note: '免請求之outOfRange列入之欄' },
     { id: 'T70', file: 'src/trades.mjs', find: `trace('day', { day, state: 'failed', n: null, kind: 'outOfRange' })`, replace: `0`, note: '免請求之outOfRange不送觀察事件' },
     { id: 'T71', file: 'src/trades.mjs', find: `kind: 'outOfRange' })\n            }\n            continue\n`, replace: `kind: 'outOfRange' })\n            }\n`, note: '列入後仍下載' },
@@ -220,6 +231,8 @@ let M = [
     { id: 'V22', file: 'src/volIndex.mjs', find: `let next = toNum(continuation)`, replace: `let next = continuation`, note: 'continuation以字典序比較' },
     { id: 'V23', file: 'src/volIndex.mjs', find: `data.length > 0 && !data.some(`, replace: `false && !data.some(`, note: '全部之點時刻皆不可用時當成無資料' },
     { id: 'V24', file: 'src/volIndex.mjs', find: `data.some((p) => Array.isArray(p) && Number.isFinite(p[0]))`, replace: `data.some((p) => Array.isArray(p) && p[0] >= a && p[0] < b)`, note: '點皆在範圍外時誤判為格式不符' },
+    { id: 'V25', file: 'src/volIndex.mjs', find: `if (continuation === undefined || continuation === null) {`, replace: `if (continuation === undefined || continuation === null || data.length === 0) {`, note: '資料為空時不驗continuation(改回舊寫法)' },
+    { id: 'V26', file: 'src/volIndex.mjs', find: `if (data.length === 0 || next === 0 || `, replace: `if (next === 0 || `, note: '資料為空仍續頁' },
 
     //WDwdataDeribit.mjs
     { id: 'W01', file: 'src/WDwdataDeribit.mjs', find: `complete: r.missingDays.length === 0`, replace: `complete: true`, note: '缺日不標不完整' },
@@ -243,8 +256,13 @@ let M = [
     { id: 'F04', file: 'src/files.mjs', find: ` || chkPath(path.resolve(fp), 'fp', { winName: true }) !== ''`, replace: ``, note: 'Windows上不得建立之名稱不先拒收' },
     { id: 'F05', file: 'src/files.mjs', find: `kind === 'folder' ? 'EISDIR' : 'EINVAL'`, replace: `'EISDIR'`, note: '連結之錯誤碼' },
     { id: 'F06', file: 'src/files.mjs', find: `throw codeErr(msg, err.code)`, replace: `throw err`, note: '原生錯誤(訊息帶路徑)外傳' },
-    { id: 'F07', file: 'src/files.mjs', find: `    if (kind === 'none') {\n        chkParent(fp, msg)\n    }\n`, replace: `    if (kind === 'none') {\n        return\n    }\n`, note: '寫檔前不查上層是否為檔案' },
+    { id: 'F07', file: 'src/files.mjs', find: `    if (kind === 'none') {\n        chkParent(fp, msg, true)\n    }\n`, replace: `    if (kind === 'none') {\n        return\n    }\n`, note: '寫檔前不查上層是否為檔案' },
     { id: 'F08', file: 'src/files.mjs', find: `        chkParent(fp, msg)\n        return false`, replace: `        return false`, note: '上層為檔案者列為缺日' },
+    { id: 'F09', file: 'src/files.mjs', find: `if (st === undefined && toWrite && chkFsResult(fsGetEntryKind(p), msg) === 'link') {`, replace: `if (false) {`, note: '上層為懸空之連結不先拒(改回舊寫法)' },
+    { id: 'F10', file: 'src/files.mjs', find: `if (fsGetEntryKind(fp, { followLink: true }).success !== 'file') {`, replace: `if (false) {`, note: '指向資料夾、循環之連結視為已有檔' },
+    { id: 'F11', file: 'src/files.mjs', find: `if (fsGetEntryKind(fp, { followLink: true }).success !== 'file') {`, replace: `if (true) {`, note: '指向檔案之連結不視為已有檔' },
+    { id: 'F12', file: 'src/files.mjs', find: `if (st === undefined && toWrite && `, replace: `if (st === undefined && `, note: '讀取時上層為懸空之連結不算缺日' },
+    { id: 'F13', file: 'src/files.mjs', find: `throw codeErr(msg, 'ENOENT')`, replace: `throw new Error(msg)`, note: '上層為懸空連結之錯誤碼' },
 
     //opts.mjs
     { id: 'O01', file: 'src/opts.mjs', find: `if (rd.status('proxy') !== 'absent') {`, replace: `if (rd.read('proxy')) {`, note: '假值與讀取拋錯之opt.proxy不拒' },
@@ -257,6 +275,7 @@ let M = [
     { id: 'O15', file: 'src/opts.mjs', find: `else if (s === 'unreadable') {`, replace: `else if (false) {`, note: '讀取拋錯之鍵交下層時視為未給(不警告)' },
     { id: 'O16', file: 'src/opts.mjs', find: `if (msg !== '') {`, replace: `if (false) {`, note: '路徑不拒收純空白' },
     { id: 'O17', file: 'src/opts.mjs', find: `chkPath(v, name, { nonBlank: true })`, replace: `(v.trim() === '' ? chkPath(v, name, { nonBlank: true }) : '')`, note: '路徑不拒收純空白之段' },
+    { id: 'O18', file: 'src/opts.mjs', find: `            Object.defineProperty(init, k, { value: rd.read(k), writable: true, enumerable: true, configurable: true })\n`, replace: `            init[k] = rd.read(k)\n`, note: '轉交之選項以指定寫入(改回舊寫法)' },
     { id: 'O02', file: 'src/opts.mjs', find: `u.username !== '' || u.password !== '' || `, replace: ``, note: '主機網址可帶帳密' },
     { id: 'O03', file: 'src/opts.mjs', find: ` || u.search !== '' || u.hash !== ''`, replace: ``, note: '主機網址可帶查詢與片段' },
     { id: 'O04', file: 'src/opts.mjs', find: `(u.protocol !== 'http:' && u.protocol !== 'https:') || `, replace: ``, note: '主機網址不限http(s)' },
@@ -290,9 +309,11 @@ for (let n of ['src', 'test', 'package.json']) {
 }
 console.log(`mirror ${path.relative(ROOT, mirror)}`)
 
-//run, 於鏡像跑全部測試, 回 { code, passing, failing }
-let run = () => {
-    let r = spawnSync(process.execPath, [MOCHA, '--no-parallel', 'test/*.test.mjs', '--timeout', '20000'], { cwd: mirror, encoding: 'utf8', windowsHide: true, timeout: 600000 })
+//run, 於鏡像跑全部測試, 回 { code, passing, failing }; 限記憶體1GB與120秒(全套平時數秒), 免失敗案留下之工作使行程不結束
+//bail: 首個失敗案即結束, 用於失敗後仍有下載在背景續跑而行程不結束之變異
+let run = (bail = false) => {
+    let args = ['--max-old-space-size=1024', MOCHA, '--no-parallel', 'test/*.test.mjs', '--timeout', '20000', ...(bail ? ['--bail', '--exit'] : [])]
+    let r = spawnSync(process.execPath, args, { cwd: mirror, encoding: 'utf8', windowsHide: true, timeout: 120000 })
     let txt = `${r.stdout || ''}\n${r.stderr || ''}`
     let p = /(\d+) passing/.exec(txt)
     let f = /(\d+) failing/.exec(txt)
@@ -323,7 +344,7 @@ for (let m of M) {
         continue
     }
     fs.writeFileSync(fp, edits.reduce((s, [a, b]) => s.replace(a, () => b), orig), 'utf8')
-    let r = run()
+    let r = run(m.bail)
     fs.writeFileSync(fp, orig, 'utf8')
     let status = r.passing + r.failing === 0 ? 'UNDECIDED' : r.code !== 0 ? 'KILLED' : 'SURVIVED'
     res.push({ id: m.id, status, note: m.note, passing: r.passing, failing: r.failing })

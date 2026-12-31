@@ -44,14 +44,14 @@ let fetchPts = async (client, host, currency, a, b, resolution) => {
                 pts.set(p[0], p)
             }
         }
-        if (continuation === undefined || continuation === null || data.length === 0) {
+        if (continuation === undefined || continuation === null) {
             break
         }
-        if (!isenum(continuation)) {
+        if (!isenum(continuation)) { //先於資料是否為空: 給了而不是數字者, 資料為空亦是格式不符
             throw invalidResponse(r)
         }
         let next = toNum(continuation) //轉為數字才比較: 兩個數字字串之比較為字典序
-        if (next === 0 || next >= end) {
+        if (data.length === 0 || next === 0 || next >= end) {
             break
         }
         end = next
@@ -62,7 +62,7 @@ let fetchPts = async (client, host, currency, a, b, resolution) => {
 
 /**
  * 下載[tStart, tEnd)(毫秒，半開區間，同downloadTrades與readTrades)之隱含波動指數(DVOL)：每次回應之continuation為其前仍有資料之時刻，以之為下一次之迄，直到無continuation；依時刻去重並遞增排序，回應內範圍外之點(含恰在tEnd之點)與時刻非有限數字(含數字字串)之點濾除；某次回應有點而沒有一點之時刻為有限數字者，以回應格式不符reject(kind為'invalidResponse')。
- * continuation須為有限數字或十進位之數字字串，給了(非undefined、null)而不是者以回應格式不符reject(kind為'invalidResponse')。
+ * continuation須為有限數字或十進位之數字字串，給了(非undefined、null)而不是者以回應格式不符reject(kind為'invalidResponse')，該次回應沒有任何點者亦同；continuation有效或未給而該次回應沒有任何點者停止續頁。
  * 送交易所之end_timestamp仍為tEnd(其迄為含，已實連驗證此請求形式；不改送tEnd - 1以免依賴未驗證之邊界行為)，故回應可能含恰在tEnd之點，於本端濾除；相鄰兩區間[a, b)與[b, c)之結果相接，不重複、不遺漏。
  * 資料只在即時主機(歷史主機無此端點)，ETH自2021-03-24起。
  *
@@ -86,7 +86,7 @@ let downloadVolIndex = async (client, host, currency, tStart, tEnd, opt = {}) =>
 
 /**
  * 下載並存成CSV(欄：ts,open,high,low,close；區間為半開[tStart, tEnd)，見downloadVolIndex；先寫同資料夾之暫存檔再改名；整檔重寫，範圍內無資料時為只有欄名之檔)。
- * 改名時目標檔被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成時reject固定訊息'failed to write the volatility index file'(不帶路徑，錯誤碼設於code)，既有之檔維持原內容，暫存檔清除(清除時仍被占用者除外)。上層資料夾不存在時自動建立；fp之位置為資料夾或連結者不寫入而reject(code為'EISDIR'、'EINVAL')；於Windows，fp之任一段為保留裝置名(如'NUL'、'CON')或以點、空白結尾者亦不寫入而reject(無code)。上列位置之檢查先於任何請求(寫檔當下再查一次)。
+ * 改名時目標檔被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成時reject固定訊息'failed to write the volatility index file'(不帶路徑，錯誤碼設於code)，既有之檔維持原內容，暫存檔清除(清除時仍被占用者除外)。上層資料夾不存在時自動建立；fp之位置為資料夾或連結、上層為檔案或懸空之連結者不寫入而reject(code依序為'EISDIR'、'EINVAL'、'ENOTDIR'、'ENOENT')；於Windows，fp之任一段為保留裝置名(如'NUL'、'CON')或以點、空白結尾者亦不寫入而reject(無code)。上列位置之檢查先於任何請求(寫檔當下再查一次)。
  *
  * @async
  * @function saveVolIndex

@@ -842,4 +842,92 @@ describe('api-request', function() {
         assert.deepStrictEqual(order, ['minGapMs', 'retryTimes', 'timeRetry', 'timeRetryMax', 'timeRequest', 'onTrace', 'debug', 'funLog'])
         assert.strictEqual(msgs.length, 1)
     })
+
+    //ticks, 等事件迴圈空轉n輪(供「應已結束」之判定, 免等不到時整案逾時)
+    let ticks = async (n) => {
+        for (let i = 0; i < n; i++) {
+            await new Promise((resolve) => {
+                setImmediate(resolve)
+            })
+        }
+        return 'pending'
+    }
+
+    it('Q24 節流: 某次送出之函數同步拋錯時, 該次照原樣拒絕而其後各次照間隔起始', async function() {
+        let first = true
+        let ck = stall(() => {
+            let ms = first ? 780 : 0
+            first = false
+            return ms
+        })
+        try {
+            let c = makeClient({})
+            let err = new TypeError('mock')
+            let n = 0
+            Object.defineProperty(c.stats, 'requests', {
+                get: () => n,
+                set: (v) => {
+                    n = v
+                    if (v === 2) {
+                        throw err
+                    }
+                },
+            })
+            let ps = [0, 1, 2, 3].map((i) => c.getResult(url(), { i }).then(() => 'ok', (e) => e))
+            let r = await Promise.race([Promise.all(ps), ticks(200)])
+            assert.ok(Array.isArray(r), '其後各次應起始')
+            assert.ok(r[1] === err && r.filter((x) => x === 'ok').length === 3, '只有該次拒絕, 錯誤照原樣')
+            assert.deepStrictEqual(ck.starts, [[0, 0], [2, 1220], [3, 1440]], '自該次送出之時刻(1000)起算間隔')
+        }
+        finally {
+            ck.restore()
+        }
+    })
+
+    it('Q25 節流: 某次之等待被拒絕時, 該次照原樣拒絕而起始權交給下一個; 其前者尚未起始時, 其後者不得越過', async function() {
+        let origFetch = globalThis.fetch
+        let t = 0
+        let ws = []
+        let starts = []
+        timers.mono = limitReads(() => t)
+        timers.sleep = (ms) => new Promise((resolve, reject) => {
+            ws.push({ ms, resolve, reject })
+        })
+        globalThis.fetch = async (u) => {
+            starts.push([Number(new URL(u).searchParams.get('i')), t])
+            return { status: 200, text: async () => '{"result":1}' }
+        }
+        try {
+            let c = makeClient({})
+            let call = (i) => c.getResult(url(), { i }).then(() => 'ok', (e) => e)
+            await call(0)
+
+            //依預約之等待被拒絕, 其後者先醒: 仍待其前者起始, 再照間隔起始
+            let ps = [1, 2, 3].map(call)
+            assert.deepStrictEqual(ws.map((w) => w.ms), [220, 440, 660])
+            let err = new Error('mock')
+            ws[1].reject(err)
+            t = 660
+            ws[2].resolve()
+            assert.ok(await Promise.race([ps[1], ticks(20)]) === err, '該次應照原樣拒絕')
+            await ticks(20)
+            assert.deepStrictEqual(starts, [[0, 0]], '其後者不得越過尚未起始者')
+            ws[0].resolve()
+            assert.strictEqual(await Promise.race([ps[0], ticks(20)]), 'ok')
+            await ticks(20)
+            assert.deepStrictEqual([ws.length, ws[3] && ws[3].ms], [4, 220], '下一個應輪到並照間隔等待')
+
+            //重查間隔之等待被拒絕: 亦交給下一個, 間隔自上次實際起始算起
+            let last = call(4)
+            ws[3].reject(err)
+            assert.ok(await Promise.race([ps[2], ticks(20)]) === err, '該次應照原樣拒絕')
+            t = 1100
+            ws[4].resolve()
+            assert.strictEqual(await Promise.race([last, ticks(20)]), 'ok')
+            assert.deepStrictEqual(starts, [[0, 0], [1, 660], [4, 1100]])
+        }
+        finally {
+            globalThis.fetch = origFetch
+        }
+    })
 })

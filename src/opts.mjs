@@ -10,12 +10,12 @@ import isenum from 'wsemi/src/isenum.mjs'
 
 
 //pickOpt, 自讀取器取出指定之鍵, 寫入init而成交給下層之選項物件(值取自讀取器之快取, 不再讀原opt, 故每鍵只讀一次)
-//未給之鍵不帶; 讀取拋錯之鍵帶為會拋錯之存取器, 使下層之警告與直接收到原opt時相同
+//未給之鍵不帶; 讀取拋錯之鍵帶為會拋錯之存取器, 使下層之警告與直接收到原opt時相同; 一律定義為自有屬性, 不以指定寫入(Object.prototype帶同名唯讀屬性時, 指定會拋錯)
 let pickOpt = (rd, keys, init = {}) => {
     for (let k of keys) {
         let s = rd.status(k)
         if (s === 'given') {
-            init[k] = rd.read(k)
+            Object.defineProperty(init, k, { value: rd.read(k), writable: true, enumerable: true, configurable: true })
         }
         else if (s === 'unreadable') {
             Object.defineProperty(init, k, {
