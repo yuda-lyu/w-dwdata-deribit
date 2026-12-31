@@ -1627,14 +1627,15 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>下載[tStart, tEnd)(毫秒)內某幣別、某種類之全部成交：依時刻遞增分頁，下一頁自本頁最後之時刻起(含)並以成交編號(轉為字串比較，保留先出現者)去重；成交時刻非有限數字(含數字字串)者略過，某頁有成交而沒有一筆之時刻為有限數字者以回應格式不符reject(kind為'invalidResponse')；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於opt.count)即無從以時刻續頁，拋錯。
+    <dd class="tag-description"><ul class="dummy"><li><p>下載[tStart, tEnd)(毫秒)內某幣別、某種類之全部成交：依時刻遞增分頁，下一頁自本頁各成交時刻(數字與十進位之數字字串皆計入)之最大者起(含)並以成交編號(轉為字串比較，保留先出現者)去重；成交時刻非有限數字(含數字字串)者略過，某頁有成交而沒有一筆之時刻為有限數字者以回應格式不符reject(kind為'invalidResponse')。
+某頁已達單頁上限而沒有新成交，且續頁起點沒有前進者：該頁含時刻不可用之成交(非數字亦非數字字串)時以回應格式不符reject(kind為'invalidResponse')，否則為同一毫秒之筆數不小於opt.count，無從以時刻續頁而reject(kind為'pagingLimit')。
 來源只供應最近之一段期間，更早之時刻回空而非錯誤：第1頁之首筆成交不在tStart所屬之UTC日(含整頁為空)者，續頁之前以getTradesStart查1次，tStart早於供應範圍(最早成交所在UTC日之起點晚於tStart，或來源無任何成交)即reject(kind為'outOfRange'、httpStatus與code為null、attempts為0)，不回不完整之資料。首筆即在tStart當日者不多送請求。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line175">line 175</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line186">line 186</a>
     </li></ul></dd>
     
 
@@ -2209,7 +2210,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>下載[tStart, tEnd)(毫秒，半開區間，同downloadTrades與readTrades)之隱含波動指數(DVOL)：每次回應之continuation為其前仍有資料之時刻，以之為下一次之迄，直到無continuation；依時刻去重並遞增排序，回應內範圍外之點(含恰在tEnd之點)與時刻非有限數字(含數字字串)之點濾除；某次回應有點而沒有一點之時刻為有限數字者，以回應格式不符reject(kind為'invalidResponse')。
-continuation須為有限數字或十進位之數字字串，給了(非undefined、null)而不是者以回應格式不符reject(kind為'invalidResponse')。
+continuation須為有限數字或十進位之數字字串，給了(非undefined、null)而不是者以回應格式不符reject(kind為'invalidResponse')，該次回應沒有任何點者亦同；continuation有效或未給而該次回應沒有任何點者停止續頁。
 送交易所之end_timestamp仍為tEnd(其迄為含，已實連驗證此請求形式；不改送tEnd - 1以免依賴未驗證之邊界行為)，故回應可能含恰在tEnd之點，於本端濾除；相鄰兩區間[a, b)與[b, c)之結果相接，不重複、不遺漏。
 資料只在即時主機(歷史主機無此端點)，ETH自2021-03-24起。</p></li></ul></dd>
     
@@ -3652,7 +3653,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line400">line 400</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line418">line 418</a>
     </li></ul></dd>
     
 
@@ -3859,14 +3860,14 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
 停止本次執行之後續請求：交易所維護(503)或流量限制用盡重試；連續opt.netFailTimes日皆為連線層失敗(連線錯誤、逾時)；未送之日列入failed(kind為'notRequested')。
 某日之同一毫秒筆數不小於opt.count而無從分頁者(kind為'pagingLimit')列入failed，不停止本次執行。
 每日檔先寫同資料夾之暫存檔再改名，改名遇檔案被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成(磁碟已滿、無權限等)即reject固定訊息'failed to write the trade file'(不帶路徑，錯誤碼設於code)而不列入failed，暫存檔清除(清除時仍被占用者除外)，其後之日期不處理、下次執行再補。
-範圍內各日之檔案位置先於任何請求檢查：位置為資料夾(code為'EISDIR')、連結(指向檔案者視為已有檔，其餘為'EINVAL')、上層為檔案('ENOTDIR')、讀不到狀態(該系統錯誤碼)，或於Windows含保留裝置名或以點、空白結尾之段(無code)者，以同一訊息reject，不下載。
+範圍內各日之檔案位置先於任何請求檢查：位置為資料夾(code為'EISDIR')、連結(指向檔案者視為已有檔，其餘為'EINVAL')、上層為檔案('ENOTDIR')、上層為懸空之連結('ENOENT')、讀不到狀態(該系統錯誤碼)，或於Windows含保留裝置名或以點、空白結尾之段(無code)者，以同一訊息reject，不下載。
 必須參數無效時reject(先於任何連網與寫檔)，訊息為'invalid &lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值；opt非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)時reject 'invalid opt: must be a readable object'(因含決定下載範圍之opt.dayEnd)。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line268">line 268</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line286">line 286</a>
     </li></ul></dd>
     
 
@@ -4372,7 +4373,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
                 </td>
             
 
-            <td class="description last"><p>單頁筆數，見downloadTrades</p></td>
+            <td class="description last"><p>單頁筆數，見downloadTrades；於下載前檢測一次，警告至多一則(全部之日皆略過時亦同)</p></td>
         </tr>
 
     
@@ -4519,7 +4520,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>下載並存成CSV(欄：ts,open,high,low,close；區間為半開[tStart, tEnd)，見downloadVolIndex；先寫同資料夾之暫存檔再改名；整檔重寫，範圍內無資料時為只有欄名之檔)。
-改名時目標檔被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成時reject固定訊息'failed to write the volatility index file'(不帶路徑，錯誤碼設於code)，既有之檔維持原內容，暫存檔清除(清除時仍被占用者除外)。上層資料夾不存在時自動建立；fp之位置為資料夾或連結者不寫入而reject(code為'EISDIR'、'EINVAL')；於Windows，fp之任一段為保留裝置名(如'NUL'、'CON')或以點、空白結尾者亦不寫入而reject(無code)。上列位置之檢查先於任何請求(寫檔當下再查一次)。</p></li></ul></dd>
+改名時目標檔被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成時reject固定訊息'failed to write the volatility index file'(不帶路徑，錯誤碼設於code)，既有之檔維持原內容，暫存檔清除(清除時仍被占用者除外)。上層資料夾不存在時自動建立；fp之位置為資料夾或連結、上層為檔案或懸空之連結者不寫入而reject(code依序為'EISDIR'、'EINVAL'、'ENOTDIR'、'ENOENT')；於Windows，fp之任一段為保留裝置名(如'NUL'、'CON')或以點、空白結尾者亦不寫入而reject(無code)。上列位置之檢查先於任何請求(寫檔當下再查一次)。</p></li></ul></dd>
     
 
     
@@ -5367,7 +5368,7 @@ shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 21:41:13 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 31 2026 15:33:51 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

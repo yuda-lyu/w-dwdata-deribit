@@ -55,9 +55,9 @@ import getTimeBetween from 'wsemi/src/getTimeBetween.mjs'
 import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import timers from './timers.mjs'
-import { fail, needStr, needPath, needRange, optReader, pickOpt } from './opts.mjs'
+import { fail, needStr, needPath, needRange, optReader, pickOpt, toNum } from './opts.mjs'
 import { invalidResponse } from './request.mjs'
-import { hasFile, chkTarget, readFile } from './files.mjs'
+import { hasFile, hasSaved, chkTarget, readFile } from './files.mjs'
 
 
 const DAY = 86400000
@@ -219,8 +219,20 @@ let getTradesStart = async (client, host, currency, kind) => {
 }
 
 
+//readCount, 單頁筆數(執行參數): downloadTrades與saveTrades共用, 後者於入口檢測一次而以有效之值交各日之下載, 故警告至多一則
+let readCount = (opt, log) => {
+    let rd = optReader('w-dwdata-deribit downloadTrades', opt, ['count'], log)
+    return rd.int('count', 10000, { use: 'safe', min: 1, max: 10000 }, 'an integer between 1 and 10000')
+}
+
+
+//tsOf, 回應內一筆成交之時刻, 只供決定續頁起點: 有限數字或十進位之數字字串轉為數值, 其餘為null(結果只收有限數字者, 見normalizeTrade)
+let tsOf = (t) => (t &amp;&amp; isenum(t.timestamp) ? toNum(t.timestamp) : null)
+
+
 /**
- * 下載[tStart, tEnd)(毫秒)內某幣別、某種類之全部成交：依時刻遞增分頁，下一頁自本頁最後之時刻起(含)並以成交編號(轉為字串比較，保留先出現者)去重；成交時刻非有限數字(含數字字串)者略過，某頁有成交而沒有一筆之時刻為有限數字者以回應格式不符reject(kind為'invalidResponse')；整頁皆已見過而該頁已達單頁上限(同一毫秒之筆數不小於opt.count)即無從以時刻續頁，拋錯。
+ * 下載[tStart, tEnd)(毫秒)內某幣別、某種類之全部成交：依時刻遞增分頁，下一頁自本頁各成交時刻(數字與十進位之數字字串皆計入)之最大者起(含)並以成交編號(轉為字串比較，保留先出現者)去重；成交時刻非有限數字(含數字字串)者略過，某頁有成交而沒有一筆之時刻為有限數字者以回應格式不符reject(kind為'invalidResponse')。
+ * 某頁已達單頁上限而沒有新成交，且續頁起點沒有前進者：該頁含時刻不可用之成交(非數字亦非數字字串)時以回應格式不符reject(kind為'invalidResponse')，否則為同一毫秒之筆數不小於opt.count，無從以時刻續頁而reject(kind為'pagingLimit')。
  * 來源只供應最近之一段期間，更早之時刻回空而非錯誤：第1頁之首筆成交不在tStart所屬之UTC日(含整頁為空)者，續頁之前以getTradesStart查1次，tStart早於供應範圍(最早成交所在UTC日之起點晚於tStart，或來源無任何成交)即reject(kind為'outOfRange'、httpStatus與code為null、attempts為0)，不回不完整之資料。首筆即在tStart當日者不多送請求。
  *
  * @async
@@ -242,8 +254,7 @@ let downloadTrades = async (client, host, currency, kind, tStart, tEnd, opt = {}
     needStr('currency', currency)
     needStr('kind', kind)
     let [a, b] = needRange('tStart', tStart, 'tEnd', tEnd)
-    let rd = optReader('w-dwdata-deribit downloadTrades', opt, ['count'], client.log)
-    let count = rd.int('count', 10000, { use: 'safe', min: 1, max: 10000 }, 'an integer between 1 and 10000')
+    let count = readCount(opt, client.log)
     let endInc = b - 1
     let nextDay = tsOfDay(dayOfTs(a)) + DAY //tStart所屬UTC日之次日起點
     let startOfSource = getStart || (() => getTradesStart(client, host, currency, kind))
@@ -264,10 +275,14 @@ let downloadTrades = async (client, host, currency, kind, tStart, tEnd, opt = {}
         let fresh = 0
         let last = cur
         for (let t of res.trades) {
-            if (!t || !Number.isFinite(t.timestamp) || t.timestamp &lt; a || t.timestamp > endInc) {
+            let ts = tsOf(t)
+            if (ts === null || ts &lt; a || ts > endInc) {
                 continue
             }
-            last = Math.max(last, t.timestamp)
+            last = Math.max(last, ts)
+            if (typeof t.timestamp === 'string') { //時刻為數字字串者只供續頁, 不列入結果
+                continue
+            }
             let id = String(t.trade_id) //與正規化後之編號同一寫法, 使同一筆之數字與字串編號視為同一
             if (!seen.has(id)) {
                 seen.add(id)
@@ -284,8 +299,11 @@ let downloadTrades = async (client, host, currency, kind, tStart, tEnd, opt = {}
         if (!res.has_more || res.trades.length === 0) {
             break
         }
-        if (fresh === 0) {
+        if (fresh === 0 &amp;&amp; last === cur) {
             if (res.trades.length >= count) {
+                if (res.trades.some((t) => tsOf(t) === null)) { //含時刻不可用者: 不能證明為同一時刻之成交過多
+                    throw invalidResponse(r)
+                }
                 let e = new Error('too many trades at one timestamp for paging: increase opt.count')
                 e.kind = 'pagingLimit'
                 e.httpStatus = null
@@ -320,7 +338,7 @@ let writeDayFile = (fp, rows) => {
  * 停止本次執行之後續請求：交易所維護(503)或流量限制用盡重試；連續opt.netFailTimes日皆為連線層失敗(連線錯誤、逾時)；未送之日列入failed(kind為'notRequested')。
  * 某日之同一毫秒筆數不小於opt.count而無從分頁者(kind為'pagingLimit')列入failed，不停止本次執行。
  * 每日檔先寫同資料夾之暫存檔再改名，改名遇檔案被其他程式開著者重試至多3次(同步等待合計約0.3秒)；寫不成(磁碟已滿、無權限等)即reject固定訊息'failed to write the trade file'(不帶路徑，錯誤碼設於code)而不列入failed，暫存檔清除(清除時仍被占用者除外)，其後之日期不處理、下次執行再補。
- * 範圍內各日之檔案位置先於任何請求檢查：位置為資料夾(code為'EISDIR')、連結(指向檔案者視為已有檔，其餘為'EINVAL')、上層為檔案('ENOTDIR')、讀不到狀態(該系統錯誤碼)，或於Windows含保留裝置名或以點、空白結尾之段(無code)者，以同一訊息reject，不下載。
+ * 範圍內各日之檔案位置先於任何請求檢查：位置為資料夾(code為'EISDIR')、連結(指向檔案者視為已有檔，其餘為'EINVAL')、上層為檔案('ENOTDIR')、上層為懸空之連結('ENOENT')、讀不到狀態(該系統錯誤碼)，或於Windows含保留裝置名或以點、空白結尾之段(無code)者，以同一訊息reject，不下載。
  * 必須參數無效時reject(先於任何連網與寫檔)，訊息為'invalid &lt;名稱>: must be &lt;種類>'，不帶輸入值；opt非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)時reject 'invalid opt: must be a readable object'(因含決定下載範圍之opt.dayEnd)。
  *
  * @async
@@ -335,7 +353,7 @@ let writeDayFile = (fp, rows) => {
  * @param {String} [opt.dayEnd] - 迄日(含；UTC，'YYYY-MM-DD')，未給為最近一個已完整之日，給了而無效或讀取拋錯即拋(決定下載範圍，不改用預設)
  * @param {Integer} [opt.timeGrace=600000] - 日終後之寬限毫秒數(非負整數，上限2147483647)，給了而無效改用預設
  * @param {Integer} [opt.netFailTimes=3] - 連續此數之日皆為連線層失敗時停止本次執行之後續請求(0~4294967295之整數)，0代表不停止，給了而無效改用預設；任一日成功或以其他種類失敗即重新計數
- * @param {Integer} [opt.count=10000] - 單頁筆數，見downloadTrades
+ * @param {Integer} [opt.count=10000] - 單頁筆數，見downloadTrades；於下載前檢測一次，警告至多一則(全部之日皆略過時亦同)
  * @param {Boolean} [opt.debug] - 選項改用預設時是否輸出警告，未給則沿用建立下載器時所給
  * @param {Function} [opt.funLog] - 警告之輸出函數，未給則沿用建立下載器時所給
  * @returns {Promise} resolve回傳 { days(範圍內之日數), saved: [{ day, n, dropped, pages }], skipped(已有檔之日數), failed: [{ day, kind, httpStatus, attempts }], halted(null或停止之原因'maintenance'、'rateLimited'、'network') }
@@ -351,7 +369,7 @@ let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = 
     let dayEnd = rd.strict('dayEnd', null, isday, 'a day string in YYYY-MM-DD')
     let timeGrace = rd.int('timeGrace', 600000, { use: 'timer' }, 'an integer between 0 and 2147483647')
     let netFailTimes = rd.int('netFailTimes', 3, { use: 'count' }, 'an integer between 0 and 4294967295')
-    let optDl = pickOpt(rd, ['count', 'debug', 'funLog']) //單頁筆數交downloadTrades檢測
+    let count = readCount(pickOpt(rd, ['count', 'debug', 'funLog']), client.log)
     let trace = client.trace
 
     //lastDone, 最近一個已完整之日(其日終 + 寬限不晚於現在): 現在減寬限所在UTC日之前一日
@@ -371,7 +389,7 @@ let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = 
     let days = getTimeBetween(dayStart, dayLast, 'days') //起訖相同回單一日, 起晚於迄回空陣列
     for (let day of days) { //先於任何請求檢查全部之檔案位置, 免下載後才寫不成
         let fp = fpOfDay(fdTrades, day)
-        if (!hasFile(fp, MSG_WRITE)) {
+        if (!hasSaved(fp, MSG_WRITE)) {
             chkTarget(fp, MSG_WRITE)
         }
     }
@@ -379,7 +397,7 @@ let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = 
         let t = tsOfDay(day)
         r.days++
         let fp = fpOfDay(fdTrades, day)
-        if (hasFile(fp, MSG_WRITE)) { //輪到該日時再判一次: 其他呼叫可能已於期間存檔
+        if (hasSaved(fp, MSG_WRITE)) { //輪到該日時再判一次: 其他呼叫可能已於期間存檔
             r.skipped++
             if (trace) {
                 trace('day', { day, state: 'skipped', n: null, kind: null })
@@ -401,7 +419,7 @@ let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = 
             continue
         }
         try {
-            let d = await downloadTrades(client, host, currency, kind, t, t + DAY, optDl, getStart)
+            let d = await downloadTrades(client, host, currency, kind, t, t + DAY, { count }, getStart)
             //回空之日: downloadTrades已查得最早成交且確認該日不早於供應範圍(start於此必已查得); 而最早成交即在該日者與回空矛盾(兩次查詢之間該日已移出供應範圍), 不得寫成確實無成交
             if (d.trades.length === 0 &amp;&amp; start >= t) {
                 throw outOfRange()
@@ -491,7 +509,7 @@ export { COLS, parseInstrument, normalizeTrade, csvOfTrades, tradesOfCsv, dayOfT
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 21:41:13 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 31 2026 15:33:51 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
