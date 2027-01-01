@@ -7,6 +7,7 @@ import util from 'util'
 import zlib from 'zlib'
 import { fileURLToPath } from 'url'
 import { Worker } from 'worker_threads'
+import { execFile } from 'child_process'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WDwdataDeribit from '../src/WDwdataDeribit.mjs'
 import { normalizeTrade, fpOfDay } from '../src/trades.mjs'
@@ -1870,5 +1871,68 @@ describe('api-download', function() {
         assert.strictEqual(r.saved.length, 2)
         assert.deepStrictEqual(dayQs().map((q) => q.get('count')), ['100', '100'])
         assert.deepStrictEqual(fc.sleeps, [30])
+    })
+
+    //runChdir, 於子行程以fdFrom為工作目錄呼叫存檔函數, 呼叫一返回即切換至fdTo(不在本行程內切換工作目錄); 先斷言前提成立: 切換時該呼叫尚未完成
+    let runChdir = async (fdFrom, fdTo, fn, args) => {
+        let fpWorker = path.join(path.dirname(fileURLToPath(import.meta.url)), 'tools', 'chdirWorker.mjs')
+        let out = await new Promise((resolve, reject) => {
+            execFile(process.execPath, [fpWorker, JSON.stringify({ host, fn, args, fdTo })], { cwd: fdFrom, timeout: 60000, windowsHide: true }, (err, stdout, stderr) => {
+                err ? reject(new Error(`子行程失敗: ${stderr || err.message}`)) : resolve(JSON.parse(stdout))
+            })
+        })
+        assert.deepStrictEqual({ cwd: fs.realpathSync(out.cwd), settled: out.settled }, { cwd: fs.realpathSync(fdTo), settled: false }, '前提: 切換時呼叫尚未完成')
+        return out
+    }
+
+    //mkPair, 兩個資料夾: a為呼叫時之工作目錄, b為呼叫後所切換至者(放有同名項目)
+    let mkPair = (name, files) => {
+        let fd = fresh(name)
+        let [a, b] = ['a', 'b'].map((v) => path.join(fd, v))
+        fs.mkdirSync(a, { recursive: true })
+        for (let f of files) {
+            fs.mkdirSync(path.dirname(path.join(b, f)), { recursive: true })
+            fs.writeFileSync(path.join(b, f), `keep ${f}`)
+        }
+        return [a, b]
+    }
+    let textsIn = (fd) => filesIn(fd).map((f) => [f, fs.readFileSync(path.join(fd, f), 'utf8')])
+
+    it('D37 saveVolIndex: 相對路徑以呼叫當下之工作目錄定案, 下載期間切換至有同名檔案之資料夾者仍寫於原處而他處不變; 絕對路徑同', async function() {
+        let fps = { rel: () => 'out/v.csv', dot: () => './x/../out/v.csv', abs: (a) => path.join(a, 'out', 'v.csv') }
+        if (process.platform === 'win32') {
+            fps.drive = (a) => `${a.slice(0, 2)}out/v.csv` //只給磁碟代號者為該磁碟之工作目錄
+        }
+        let want = ['ts,open,high,low,close', ...DVOL.slice(0, 2).map((p) => p.join(','))].join('\n') + '\n'
+        for (let [k, fpOf] of Object.entries(fps)) {
+            let [a, b] = mkPair(`D37-${k}`, ['out/v.csv'])
+            let keep = textsIn(b)
+            let out = await runChdir(a, b, 'saveVolIndex', ['ETH', fpOf(a), D1, D1 + 2 * H])
+            assert.deepStrictEqual(out.r, { n: 2, from: '2024-03-01T00:00:00.000Z', to: '2024-03-01T01:00:00.000Z' }, k)
+            assert.deepStrictEqual(textsIn(a), [['out/v.csv', want]], k)
+            assert.deepStrictEqual(textsIn(b), keep, k)
+        }
+    })
+
+    it('D38 saveTrades: 每日檔之資料夾以呼叫當下之工作目錄定案, 下載期間切換至有同名檔案之資料夾者, 已有檔之判定與寫入皆及於原處; 絕對路徑同', async function() {
+        let f1 = 'data/2024/2024-03-01.csv.gz'
+        let f2 = 'data/2024/2024-03-02.csv.gz'
+        let fds = { rel: () => './data', abs: (a) => path.join(a, 'data') }
+        for (let [k, fdOf] of Object.entries(fds)) {
+            let [a, b] = mkPair(`D38-${k}`, [f1, f2])
+            let keep = textsIn(b)
+            let args = ['ETH', 'option', fdOf(a), '2024-03-01', { dayEnd: '2024-03-02' }]
+            let out = await runChdir(a, b, 'saveTrades', args)
+            assert.deepStrictEqual([out.r.saved.map((v) => v.day), out.r.skipped, out.r.failed], [['2024-03-01', '2024-03-02'], 0, []], k)
+            assert.deepStrictEqual(filesIn(a), [f1, f2], k)
+            assert.deepStrictEqual(mk().readTrades(path.join(a, 'data'), D1, D1 + 2 * DAY).trades.map((t) => t.id), idsIn(D1, D1 + 2 * DAY), k)
+            assert.deepStrictEqual(textsIn(b), keep, k)
+
+            //原處已有檔者照常略過(他處沒有檔)
+            let [, c] = mkPair(`D38-${k}-c`, ['other.txt'])
+            let again = await runChdir(a, c, 'saveTrades', args)
+            assert.deepStrictEqual([again.r.saved, again.r.skipped], [[], 2], k)
+            assert.deepStrictEqual(filesIn(c), ['other.txt'], k)
+        }
     })
 })

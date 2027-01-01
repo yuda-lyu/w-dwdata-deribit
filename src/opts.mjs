@@ -1,7 +1,6 @@
 import chkPath from 'wsemi/src/chkPath.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
-import isenum from 'wsemi/src/isenum.mjs'
 
 
 //本檔為輸入參數之檢測輔助(內部使用): opt之逐鍵讀取一律經wsemi之getOptReader(只讀一般物件之自有屬性、每鍵只取一次)，
@@ -135,8 +134,4 @@ let rejectProxy = (rd) => {
 }
 
 
-//isPosNum, 正之有效數字(數字或數字字串)
-let isPosNum = (v) => isenum(v, { gt: 0 })
-
-
-export { pickOpt, optReader, toNum, fail, isStr, needStr, needPath, needTs, needRange, parseHost, readHost, rejectProxy, isPosNum }
+export { pickOpt, optReader, toNum, fail, isStr, needStr, needPath, needTs, needRange, parseHost, readHost, rejectProxy }

@@ -11,6 +11,7 @@ import timers from './timers.mjs'
 import { fail, needStr, needPath, needRange, optReader, pickOpt, toNum } from './opts.mjs'
 import { invalidResponse } from './request.mjs'
 import { hasFile, hasSaved, chkTarget, readFile } from './files.mjs'
+import toAbsPath from './toAbsPath.mjs'
 
 
 const DAY = 86400000
@@ -300,7 +301,7 @@ let writeDayFile = (fp, rows) => {
  * @param {String} host - 歷史主機
  * @param {String} currency - 幣別，例如'ETH'
  * @param {String} kind - 種類，例如'option'
- * @param {String} fdTrades - 每日檔之資料夾，每一組currency、kind各用一個，例如'./data/ETH/option'；不得為純空白或含純空白之段
+ * @param {String} fdTrades - 每日檔之資料夾，每一組currency、kind各用一個，例如'./data/ETH/option'；不得為純空白或含純空白之段；相對路徑以呼叫當下之工作目錄為準，其後工作目錄改變不影響查檔與寫入之位置
  * @param {String} dayStart - 起日(UTC，'YYYY-MM-DD')
  * @param {Object} [opt={}] - 設定參數
  * @param {String} [opt.dayEnd] - 迄日(含；UTC，'YYYY-MM-DD')，未給為最近一個已完整之日，給了而無效或讀取拋錯即拋(決定下載範圍，不改用預設)
@@ -325,6 +326,9 @@ let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = 
     let count = readCount(pickOpt(rd, ['count', 'debug', 'funLog']), client.log)
     let trace = client.trace
 
+    //fd, 每日檔之資料夾於呼叫當下定案: 下載期間工作目錄改變者仍查、寫於原處
+    let fd = toAbsPath(fdTrades)
+
     //lastDone, 最近一個已完整之日(其日終 + 寬限不晚於現在): 現在減寬限所在UTC日之前一日
     let lastDone = addDay(dayOfTs(timers.now() - timeGrace), -1)
 
@@ -341,7 +345,7 @@ let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = 
     }
     let days = getTimeBetween(dayStart, dayLast, 'days') //起訖相同回單一日, 起晚於迄回空陣列
     for (let day of days) { //先於任何請求檢查全部之檔案位置, 免下載後才寫不成
-        let fp = fpOfDay(fdTrades, day)
+        let fp = fpOfDay(fd, day)
         if (!hasSaved(fp, MSG_WRITE)) {
             chkTarget(fp, MSG_WRITE)
         }
@@ -349,7 +353,7 @@ let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = 
     for (let day of days) {
         let t = tsOfDay(day)
         r.days++
-        let fp = fpOfDay(fdTrades, day)
+        let fp = fpOfDay(fd, day)
         if (hasSaved(fp, MSG_WRITE)) { //輪到該日時再判一次: 其他呼叫可能已於期間存檔
             r.skipped++
             if (trace) {

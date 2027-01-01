@@ -1,6 +1,6 @@
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
-import { fail, toNum, isPosNum } from './opts.mjs'
+import { fail } from './opts.mjs'
 import { parseInstrument } from './trades.mjs'
 
 
@@ -31,13 +31,13 @@ let binOf = (x, edges) => {
 }
 
 
-//readCfg, 彙整之口徑選項(決定格之歸屬與權利金之意義, 以rd.strict讀: 給了而無效或讀取拋錯即拋, opt非一般物件即拋, 不改用預設)
+//readCfg, 彙整之口徑選項(決定格之歸屬與權利金之意義, 以rd之嚴格類讀: 給了而無效或讀取拋錯即拋, opt非一般物件即拋, 不改用預設); minDte之數字字串由rd.strictNum轉為數值
 let readCfg = (opt) => {
     let rd = getOptReader('w-dwdata-deribit aggregateTrades', opt, { keys: ['moneyness', 'priceInCoin', 'minDte'] })
-    let moneyness = rd.strict('moneyness', 'pct', (v) => v === 'pct' || v === 'std', 'one of pct, std')
-    let priceInCoin = rd.strict('priceInCoin', true, (v) => typeof v === 'boolean', 'a boolean')
-    let minDte = rd.strict('minDte', 1 / 24, isPosNum, 'a positive number')
-    return { moneyness, priceInCoin, minDte: toNum(minDte) }
+    let moneyness = rd.strictEnum('moneyness', 'pct', ['pct', 'std'], 'one of pct, std')
+    let priceInCoin = rd.strictBol('priceInCoin', true)
+    let minDte = rd.strictNum('minDte', 1 / 24, { gt: 0 }, 'a positive number')
+    return { moneyness, priceInCoin, minDte }
 }
 
 
@@ -81,6 +81,8 @@ let keyWith = (t, cfg) => {
  * @param {Object} [opt={}] - 設定參數
  * @param {String} [opt.moneyness='pct'] - 價性之口徑：'pct'(ln(履約價 ÷ 指數價)之固定界)或'std'(再除以該筆之隱含波動率 × √距到期年數)
  * @param {Number} [opt.minDte=1/24] - 'std'之距到期日數下限(正數，避免到期前一刻之值發散)
+ * @param {Boolean} [opt.debug=false] - 本函數之選項給了而無效即拋，沒有改用預設之警告可輸出，給了不影響結果
+ * @param {Function} [opt.funLog] - 警告之輸出函數，同上，本函數不會呼叫
  * @returns {String|null} 格之鍵，無從歸格者為null
  */
 let cellKeyOf = (t, opt = {}) => {
@@ -97,6 +99,8 @@ let cellKeyOf = (t, opt = {}) => {
  * @param {String} [opt.moneyness='pct'] - 價性之口徑，見cellKeyOf
  * @param {Number} [opt.minDte=1/24] - 'std'之距到期日數下限，見cellKeyOf
  * @param {Boolean} [opt.priceInCoin=true] - 權利金之報價是否以標的幣計：true(反向合約)⇒權利金(美元) = 價 × 指數價 × 口數；false ⇒ 價 × 口數。price、iv非正之有限數字者視同無值(權利金以0計、不入加權)
+ * @param {Boolean} [opt.debug=false] - 本函數之選項給了而無效即拋，沒有改用預設之警告可輸出，給了不影響結果
+ * @param {Function} [opt.funLog] - 警告之輸出函數，同上，本函數不會呼叫
  * @returns {Object} 回傳物件 { n(入格之筆數), skipped(無從歸格者之筆數), cells: { 鍵: [口數, 權利金, Σ iv × 口數, 有iv之口數, 筆數] } }
  */
 let aggregateTrades = (trades, opt = {}) => {

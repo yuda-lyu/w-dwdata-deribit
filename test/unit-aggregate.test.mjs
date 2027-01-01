@@ -2,7 +2,7 @@
 import assert from 'assert'
 import vm from 'vm'
 import { parseInstrument, normalizeTrade, csvOfTrades, tradesOfCsv, fpOfDay, dayOfTs, tsOfDay } from '../src/trades.mjs'
-import { M_EDGES_PCT, M_EDGES_STD, D_EDGES, binOf, cellKeyOf, aggregateTrades, cellSum, summarizeCells } from '../src/aggregate.mjs'
+import { M_EDGES_PCT, M_EDGES_STD, D_EDGES, binOf, readCfg, cellKeyOf, aggregateTrades, cellSum, summarizeCells } from '../src/aggregate.mjs'
 import { toNum, needTs } from '../src/opts.mjs'
 
 
@@ -368,5 +368,17 @@ describe('unit-aggregate', function() {
         let c = [5, 1, 300, 5, 1]
         delete c[4]
         assert.ok(summarizeCells({ 'CB|4|4': c }).total === 5 && summarizeCells({ 'CB|4|4': [5, 1, 300, 5] }).atmIv === 60, '第5項為空洞或未給應可')
+    })
+
+    it('A15 口徑選項之預設(README選項表): moneyness為pct、priceInCoin為true、minDte為1/24日; minDte之數字字串轉為數值', function() {
+        assert.deepStrictEqual(readCfg({}), { moneyness: 'pct', priceInCoin: true, minDte: 1 / 24 })
+        assert.deepStrictEqual(readCfg({ moneyness: 'std', priceInCoin: false, minDte: ' 0.5 ' }), { moneyness: 'std', priceInCoin: false, minDte: 0.5 })
+
+        //到期前1分鐘之成交以minDte計距到期日數: 標準化價性恰在0.5之兩側(0.495與0.505), 下限改為1/23或1/25日即有一筆越界
+        let expiry = Date.UTC(2023, 5, 9, 8)
+        let iv = 50
+        let keyAt = (z, opt) => cellKeyOf(mk('ETH-9JUN23-3000-C', 'buy', 1, 0.01, iv, 3000 / Math.exp(z * (iv / 100) * Math.sqrt((1 / 24) / 365)), expiry - 60000), { moneyness: 'std', ...opt })
+        assert.deepStrictEqual([keyAt(0.495), keyAt(0.505)], ['CB|5|0', 'CB|6|0'])
+        assert.deepStrictEqual([keyAt(0.495, { minDte: 1 / 25 }), keyAt(0.505, { minDte: 1 / 23 })], ['CB|6|0', 'CB|5|0'], '前提: 兩筆之格分得出1/23、1/24與1/25')
     })
 })
