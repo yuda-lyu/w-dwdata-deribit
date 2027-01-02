@@ -4,10 +4,11 @@
 import assert from 'assert'
 import zlib from 'zlib'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import { realTimers } from 'w-dwdata-source/src/WDwdataSource.mjs'
 import WDwdataDeribit from '../src/WDwdataDeribit.mjs'
-import { makeClient, classifyResult } from '../src/request.mjs'
-import timers from '../src/timers.mjs'
-import { installFakeClock, limitReads } from './tools/fakeClock.mjs'
+import { makeClient } from '../src/request.mjs'
+import runtime from '../src/runtime.mjs'
+import { installFakeClock } from './tools/fakeClock.mjs'
 import { startServer, sendJson, withNoProxy } from './tools/fakeServer.mjs'
 
 
@@ -47,6 +48,14 @@ describe('api-request', function() {
         fc.restore()
     })
 
+    //renew, 換上新之假時鐘(節流與停抓之狀態隨之全新)並清空伺服器之腳本與紀錄
+    let renew = () => {
+        fc.restore()
+        fc = installFakeClock()
+        S.plan = []
+        srv.requests.length = 0
+    }
+
     let plan = (...codes) => {
         for (let c of codes) {
             S.plan.push((req, res) => sendJson(res, c, ERR(13028)))
@@ -56,33 +65,55 @@ describe('api-request', function() {
     let kinds = (evs) => evs.filter((e) => e.type === 'attempt').map((e) => [e.attempt, e.kind, e.httpStatus])
     let waits = (evs) => evs.filter((e) => e.type === 'retry').map((e) => [e.attempt, e.wait, e.kind])
 
-    it('Q1 classifyResult: 各種結果之分類與是否重試', function() {
-        let c = (status, json, extra = {}) => classifyResult({ status, json, err: null, aborted: false, ...extra })
-        let want = (r, kind, retry) => assert.ok(r.kind === kind && r.retry === retry, `分類不符 ${JSON.stringify(r)} 應為 ${kind} ${retry}`)
-        want(c(200, { result: { a: 1 } }), 'ok', false)
-        want(c(200, { result: 0 }), 'ok', false)
-        want(c(200, { result: false }), 'ok', false)
-        want(c(200, { result: null }), 'invalidResponse', true)
-        want(c(200, {}), 'invalidResponse', true)
-        want(c(200, null), 'invalidResponse', true)
-        want(c(204, null), 'invalidResponse', true)
-        want(c(429, ERR(-1)), 'rateLimited', true)
-        want(c(200, ERR(10028)), 'rateLimited', true)
-        want(c(400, ERR(10028)), 'rateLimited', true)
-        assert.ok(c(200, ERR(10028)).code === 10028 && c(500, ERR(-32000)).code === -32000 && c(500, null).code === null && c(500, ERR(1.5)).code === null, '錯誤代碼之取值不符')
-        want(c(503, ERR(13028)), 'maintenance', true)
-        want(c(400, ERR(-32602)), 'badRequest', false)
-        want(c(404, null), 'httpError', false)
-        want(c(401, null), 'httpError', false)
-        want(c(301, null), 'httpError', false)
-        want(c(500, null), 'httpError', true)
-        want(c(502, null), 'httpError', true)
-        want(c(504, null), 'httpError', true)
-        let net = classifyResult({ status: null, json: null, err: new Error('x'), aborted: false })
-        want(net, 'network', true)
-        let to = classifyResult({ status: null, json: null, err: new Error('x'), aborted: true })
-        want(to, 'timeout', true)
-        assert.ok(net.httpStatus === null && to.httpStatus === null, '無回應者HTTP狀態應為null')
+    it('Q1 分類: 各HTTP狀態與回應內容之kind、代碼與是否重試(重試1次, 重試者共2次嘗試); 有result之2xx為成功', async function() {
+        for (let v of [{ a: 1 }, 0, false, '']) {
+            S.plan.push((req, res) => sendJson(res, 200, { result: v }))
+            assert.deepStrictEqual(await makeClient({ minGapMs: 0 }).getResult(url(), {}), { result: v, httpStatus: 200, attempts: 1 }, JSON.stringify(v))
+        }
+
+        //各格: [HTTP狀態, 回應本體(undefined為空本體), kind, code, 是否重試]
+        let cases = [
+            [200, { result: null }, 'invalidResponse', null, true],
+            [200, {}, 'invalidResponse', null, true],
+            [200, null, 'invalidResponse', null, true],
+            [200, ERR(-32000), 'invalidResponse', -32000, true],
+            [204, undefined, 'invalidResponse', null, true],
+            [299, {}, 'invalidResponse', null, true],
+            [429, ERR(-1), 'rateLimited', -1, true],
+            [429, undefined, 'rateLimited', null, true],
+            [200, ERR(10028), 'rateLimited', 10028, true],
+            [200, { ...ERR(10028), result: 1 }, 'rateLimited', 10028, true], //先於result
+            [400, ERR(10028), 'rateLimited', 10028, true],
+            [503, ERR(10028), 'rateLimited', 10028, true],
+            [400, ERR(10029), 'badRequest', 10029, false],
+            [400, ERR(10027), 'badRequest', 10027, false],
+            [500, ERR('10028'), 'httpError', null, true], //代碼只收數字
+            [503, ERR(13028), 'maintenance', 13028, true],
+            [503, undefined, 'maintenance', null, true],
+            [400, ERR(-32602), 'badRequest', -32602, false],
+            [404, ERR(-32601), 'httpError', -32601, false],
+            [404, undefined, 'httpError', null, false],
+            [401, undefined, 'httpError', null, false],
+            [403, ERR(13009), 'httpError', 13009, false],
+            [499, undefined, 'httpError', null, false],
+            [500, ERR(-32000), 'httpError', -32000, true],
+            [500, ERR(1.5), 'httpError', null, true],
+            [500, undefined, 'httpError', null, true],
+            [500, { result: { v: 1 } }, 'httpError', null, true], //2xx以外者有result亦不為成功
+            [502, undefined, 'httpError', null, true],
+            [504, undefined, 'httpError', null, true],
+        ]
+        for (let [st, body, kind, code, retry] of cases) {
+            renew()
+            let step = (req, res) => (body === undefined ? res.writeHead(st).end() : sendJson(res, st, body))
+            S.plan.push(step, step)
+            let e = await makeClient({ minGapMs: 0, retryTimes: 1 }).getResult(url(), {}).then(() => null, (err) => err)
+            let n = retry ? 2 : 1
+            let label = `${st} ${JSON.stringify(body)}`
+            assert.deepStrictEqual([e.kind, e.httpStatus, e.code, e.attempts], [kind, st, code, n], label)
+            assert.strictEqual(e.message, `request failed: kind[${kind}] status[${st}] attempts[${n}]`)
+            assert.deepStrictEqual([srv.requests.length, fc.sleeps], [n, retry ? [1000] : []], label)
+        }
     })
 
     it('Q2 重試: 503兩次後成功, 事件為三次嘗試與兩次等待(1、3秒), 以假時鐘之sleeps核對, 不實際等待', async function() {
@@ -174,44 +205,57 @@ describe('api-request', function() {
         await assert.rejects(() => c3.getResult(url(), {}), (e) => e.kind === 'invalidResponse' && e.httpStatus === 200 && e.attempts === 2)
     })
 
-    it('Q5 節流: 相鄰兩次請求之起始至少相隔minGapMs; 並行呼叫共用同一節流(以throttle事件與sleeps核對)', async function() {
+    it('Q5 節流: 對同一主機相鄰兩次請求之起始至少相隔minGapMs(以throttle事件與sleeps核對); 並行呼叫依呼叫次序起始; 不同請求端共用, 取前後兩者較大之間隔', async function() {
         let evs = []
-        let c = makeClient({ onTrace: (e) => evs.push(e) })
+        let throttles = () => evs.splice(0).filter((e) => e.type === 'throttle').map((e) => e.wait)
+        let mk = (o) => makeClient({ ...o, onTrace: (e) => evs.push(e) })
 
         //預設220毫秒; 依序三次: 第1次不等, 其後各等220
+        let c = mk({})
         await c.getResult(url(), {})
         await c.getResult(url(), {})
         await c.getResult(url(), {})
-        assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait), [220, 220])
+        assert.deepStrictEqual(throttles(), [220, 220])
         assert.deepStrictEqual(fc.sleeps, [220, 220])
 
-        //並行三次(同一請求端): 起始時刻依序為0、220、440之後
-        evs.length = 0
-        fc.sleeps.length = 0
-        let c2 = makeClient({ minGapMs: 300, onTrace: (e) => evs.push(e) })
-        await Promise.all([c2.getResult(url(), {}), c2.getResult(url(), {}), c2.getResult(url(), {})])
-        assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait).sort((a, b) => a - b), [300, 600])
-        assert.ok(c2.stats.requests === 3, '請求數不符')
+        //並行: 依呼叫次序起始, 各等待自輪到時起算(前一次起始之後300)
+        renew()
+        let c2 = mk({ minGapMs: 300 })
+        await Promise.all([0, 1, 2, 3].map((i) => c2.getResult(url(), { i })))
+        assert.deepStrictEqual(throttles(), [300, 300, 300])
+        assert.deepStrictEqual(srv.requests.map((q) => q.url.slice(-3)), ['i=0', 'i=1', 'i=2', 'i=3'])
+        assert.ok(c2.stats.requests === 4, '請求數不符')
 
-        //其後再並行兩次: 事件之wait為各呼叫自呼叫時起之等待量(後一個含等前一個之時間), 不是輪到時才起算
-        evs.length = 0
-        await Promise.all([c2.getResult(url(), {}), c2.getResult(url(), {})])
-        assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait).sort((a, b) => a - b), [300, 600])
-
-        //minGapMs為0 ⇒ 不節流; 各請求端獨立
-        evs.length = 0
-        let c3 = makeClient({ minGapMs: 0, onTrace: (e) => evs.push(e) })
+        //已過之時間計入; 間隔以單調時鐘計, 牆鐘往回撥不影響
+        renew()
+        let c3 = mk({})
         await c3.getResult(url(), {})
+        fc.set(fc.now() + 120)
         await c3.getResult(url(), {})
-        assert.ok(evs.filter((e) => e.type === 'throttle').length === 0, 'minGapMs為0不應節流')
+        fc.set(5)
+        await c3.getResult(url(), {})
+        assert.deepStrictEqual(throttles(), [100, 220])
 
-        //節流之間隔以單調時鐘計, 不受牆上時鐘被往回撥之影響
-        evs.length = 0
-        let c4 = makeClient({ minGapMs: 220, onTrace: (e) => evs.push(e) })
-        await c4.getResult(url(), {})
-        timers.now = () => 5
-        await c4.getResult(url(), {})
-        assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait), [220])
+        //minGapMs為0者不節流; 另一請求端對同一主機之間隔較大者, 其前後皆以較大者計; 對他主機(不同埠)不等
+        renew()
+        let c0 = mk({ minGapMs: 0 })
+        await c0.getResult(url(), {})
+        await c0.getResult(url(), {})
+        assert.deepStrictEqual(throttles(), [])
+        await mk({ minGapMs: 50 }).getResult(url(), {})
+        await c0.getResult(url(), {})
+        await c0.getResult(url(), {})
+        assert.deepStrictEqual(throttles(), [50, 50])
+        let other = await startServer((req, res) => ok(res))
+        try {
+            let c4 = mk({ minGapMs: 70 })
+            await c4.getResult(url(), {})
+            await c4.getResult(`${other.host}/x`, {})
+            assert.deepStrictEqual([throttles(), other.requests.length], [[70], 1])
+        }
+        finally {
+            await other.close()
+        }
     })
 
     it('Q6 選項: 給了而無效、讀取拋錯改用預設(不拋), opt非一般物件時各鍵視為未給, 數字字串轉為數值, debug時警告且不含輸入值', async function() {
@@ -383,7 +427,7 @@ describe('api-request', function() {
         await s2.close()
         let evs = []
         let c = makeClient({ minGapMs: 0, retryTimes: 2, timeRetry: 1, onTrace: (e) => evs.push(e) })
-        await assert.rejects(() => c.getResult(`${dead}/api/v2/public/x`, { secretParam: 'sec-ret-123' }), (e) => e.kind === 'network' && e.httpStatus === null && e.attempts === 3 && e.message === 'request failed: kind[network] status[null] attempts[3]' && e.cause === undefined)
+        await assert.rejects(() => c.getResult(`${dead}/api/v2/public/x`, { secretParam: 'sec-ret-123' }), (e) => e.kind === 'network' && e.httpStatus === null && e.code === null && e.attempts === 3 && e.message === 'request failed: kind[network] status[null] attempts[3]' && e.cause === undefined)
         assert.deepStrictEqual(kinds(evs).map((x) => x[1]), ['network', 'network', 'network'])
         assert.deepStrictEqual(waits(evs).map((x) => x[1]), [1, 3])
     })
@@ -434,28 +478,13 @@ describe('api-request', function() {
         }
     })
 
-    it('Q11 預設之時鐘: now為牆上時鐘、mono為單調時鐘、sleep為真實之計時器(還原假時鐘後)', async function() {
+    it('Q11 預設之時鐘為底層之真時鐘(還原假時鐘後): 並行之請求照常完成, 不殘留計時器而使行程不結束', async function() {
         fc.restore()
-        assert.ok(Math.abs(timers.now() - Date.now()) < 1000, 'now應為牆上時鐘')
-        let m1 = timers.mono()
-        let m2 = timers.mono()
-        assert.ok(Number.isFinite(m1) && m2 >= m1, 'mono應為單調')
-        let t0 = timers.mono()
-        await timers.sleep(5)
-        assert.ok(timers.mono() - t0 >= 4, 'sleep應真的等待')
-
-        //timeout與cancel: 到期呼叫fn, 取消者不呼叫(以事件為同步點, 不斷言耗時)
-        let fired = await new Promise((resolve) => {
-            timers.timeout(() => resolve('fired'), 1)
-        })
-        assert.ok(fired === 'fired', 'timeout到期應呼叫fn')
-        let called = 0
-        let h = timers.timeout(() => {
-            called++
-        }, 1)
-        timers.cancel(h)
-        await timers.sleep(10)
-        assert.ok(called === 0, '取消之計時器不應呼叫fn')
+        assert.ok(runtime.timers === realTimers, '預設應為真時鐘')
+        let c = makeClient({ minGapMs: 5 })
+        let rs = await Promise.all([1, 2, 3].map((i) => c.getResult(url(), { i })))
+        assert.deepStrictEqual(rs.map((r) => r.attempts), [1, 1, 1])
+        assert.ok(c.stats.requests === 3 && srv.requests.length === 3, '請求數不符')
     })
 
     it('Q12 查詢字串與標頭: 逐字同1.0.6(: $ , 與 ! ( ) * ~ 不編碼, 空白為+, 其餘編碼); undefined與null之參數不帶; Accept為application/json', async function() {
@@ -495,11 +524,13 @@ describe('api-request', function() {
         await c.getResult(url())
         assert.deepStrictEqual(srv.requests.map((q) => q.url), ['/api/v2/public/x?k+y=:,$&t=true&f=false&z=0&e=', '/api/v2/public/x', '/api/v2/public/x', '/api/v2/public/x'])
 
-        //無法編碼之值(孤立之代理碼元): 不送出請求, 分類為network(同1.0.6)
+        //無法編碼之值(孤立之代理碼元): 不送出請求亦不重試, 分類為network
         srv.requests.length = 0
         let c0 = makeClient({ minGapMs: 0, retryTimes: 1 })
-        await assert.rejects(() => c0.getResult(url(), { a: 'x\u{d800}y' }), (e) => e.kind === 'network' && e.httpStatus === null && e.attempts === 2)
-        assert.ok(srv.requests.length === 0, '無法編碼時不應送出請求')
+        for (let params of [{ a: 'x\u{d800}y' }, { 'x\u{d800}y': 'a' }]) {
+            await assert.rejects(() => c0.getResult(url(), params), (e) => e.kind === 'network' && e.httpStatus === null && e.code === null && e.attempts === 0)
+        }
+        assert.ok(srv.requests.length === 0 && c0.stats.requests === 0 && fc.sleeps.length === 0, '無法編碼時不應送出請求')
     })
 
     it('Q13 轉址與狀態碼: 301/302/303/307/308帶Location皆不跟隨(目標0請求); 401、403、408、304、501依HTTP狀態分類', async function() {
@@ -535,20 +566,23 @@ describe('api-request', function() {
         }
     })
 
-    it('Q14 回應本體: 本體未收完即斷線(任何狀態)為network且httpStatus為null; BOM與壓縮之JSON照常解析; 非JSON依狀態分類', async function() {
+    it('Q14 回應本體: 本體未收完即斷線者為network且httpStatus為null, 429者仍為rateLimited; BOM與壓縮之JSON照常解析; 非JSON依狀態分類', async function() {
         let truncated = (st) => (req, res) => {
             res.writeHead(st, { 'Content-Type': 'application/json', 'Content-Length': 100 })
             res.write('{"result"', () => res.socket.destroy())
         }
-        for (let st of [200, 429, 500]) {
+        for (let [st, kind, httpStatus] of [[200, 'network', null], [400, 'network', null], [403, 'network', null], [500, 'network', null], [503, 'network', null], [429, 'rateLimited', 429]]) {
+            renew()
             let evs = []
             let c = makeClient({ minGapMs: 0, retryTimes: 1, onTrace: (e) => evs.push(e) })
             S.plan.push(truncated(st), truncated(st))
-            await assert.rejects(() => c.getResult(url(), {}), (e) => e.kind === 'network' && e.httpStatus === null && e.code === null && e.attempts === 2, `本體中斷(${st})之分類不符`)
-            assert.deepStrictEqual(kinds(evs), [[1, 'network', null], [2, 'network', null]])
+            await assert.rejects(() => c.getResult(url(), {}), (e) => e.kind === kind && e.httpStatus === httpStatus && e.code === null && e.attempts === 2, `本體中斷(${st})之分類不符`)
+            assert.deepStrictEqual(kinds(evs), [[1, kind, httpStatus], [2, kind, httpStatus]])
+            assert.deepStrictEqual(waits(evs), [[1, 1000, kind]])
         }
 
         //BOM、gzip、br
+        renew()
         let c = makeClient({ minGapMs: 0, retryTimes: 0 })
         let body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', result: { s: '中' } }))
         let raw = (buf, hd = {}) => (req, res) => {
@@ -578,11 +612,15 @@ describe('api-request', function() {
         })
 
         //只觀察: 原樣呼叫內建之fetch, 回應標頭到時通知
-        globalThis.fetch = async (...args) => {
-            let r = await origFetch(...args)
+        fc.restore()
+        let realFetch = globalThis.fetch
+        fc = installFakeClock()
+        assert.ok(origFetch !== realFetch, '假時鐘應包一層fetch')
+        fc.mockFetch(async (...args) => {
+            let r = await realFetch(...args)
             onHead()
             return r
-        }
+        })
         let res0 = null
         try {
             S.plan.push((req, res) => {
@@ -605,44 +643,70 @@ describe('api-request', function() {
             assert.ok(fc.pendingTimeouts() === 0, '結束後不應殘留逾時之計時器')
         }
         finally {
-            globalThis.fetch = origFetch
             if (res0) {
                 res0.destroy()
             }
         }
     })
 
-    it('Q16 Retry-After不讀: 429與503帶Retry-After時, 等待仍為timeRetry*3^(i-1)(同1.0.6)', async function() {
+    it('Q16 Retry-After: 429與503附之(秒數或HTTP日期)且不超過timeRetryMax者改等其值; 無或無法解析者依timeRetry*3^(i-1); 超過者不再重試, 429並停抓而503不停抓; 錯誤代碼10028者於HTTP 2xx不讀, 於其他狀態同429', async function() {
+        let t0 = fc.now()
         let evs = []
-        let c = makeClient({ minGapMs: 0, onTrace: (e) => evs.push(e) })
-        S.plan.push((req, res) => sendJson(res, 429, ERR(10028), { 'Retry-After': '120' }))
-        S.plan.push((req, res) => sendJson(res, 503, ERR(13028), { 'Retry-After': '30' }))
-        S.plan.push((req, res) => sendJson(res, 429, ERR(10028), { 'Retry-After': 'Wed, 21 Oct 2099 07:28:00 GMT' }))
-        assert.deepStrictEqual((await c.getResult(url(), {})).result, { v: 1 })
-        assert.deepStrictEqual(waits(evs), [[1, 1000, 'rateLimited'], [2, 3000, 'maintenance'], [3, 9000, 'rateLimited']])
-        assert.deepStrictEqual(fc.sleeps, [1000, 3000, 9000])
+        let c = makeClient({ minGapMs: 0, retryTimes: 9, onTrace: (e) => evs.push(e) })
+        let step = (st, v) => S.plan.push((req, res) => sendJson(res, st, ERR(13028), v === null ? {} : { 'Retry-After': v }))
+        step(429, '7')
+        step(503, '60') //恰為上限
+        step(429, new Date(t0 + 7000 + 60000 + 5000).toUTCString()) //此時之牆鐘為t0 + 67000
+        step(429, null)
+        step(503, 'soon')
+        step(500, '2') //其餘狀態不看
+        assert.deepStrictEqual((await c.getResult(url(), {})).attempts, 7)
+        assert.deepStrictEqual(waits(evs), [[1, 7000, 'rateLimited'], [2, 60000, 'maintenance'], [3, 5000, 'rateLimited'], [4, 27000, 'rateLimited'], [5, 60000, 'maintenance'], [6, 60000, 'httpError']])
+        assert.deepStrictEqual(fc.sleeps, [7000, 60000, 5000, 27000, 60000, 60000])
+
+        //錯誤代碼10028(流量限制): HTTP 2xx者不讀標頭而依退避, 其他狀態同429
+        renew()
+        for (let st of [200, 299, 400, 500]) {
+            S.plan.push((req, res) => sendJson(res, st, ERR(10028), { 'Retry-After': '7' }))
+        }
+        let ev2 = []
+        await makeClient({ minGapMs: 0, retryTimes: 4, onTrace: (e) => ev2.push(e) }).getResult(url(), {})
+        assert.deepStrictEqual(waits(ev2), [[1, 1000, 'rateLimited'], [2, 3000, 'rateLimited'], [3, 7000, 'rateLimited'], [4, 7000, 'rateLimited']])
+
+        //超過上限: 只送1次; 503者其後之呼叫照送
+        renew()
+        step(503, '61')
+        let c1 = makeClient({ minGapMs: 0 })
+        await assert.rejects(() => c1.getResult(url(), {}), { kind: 'maintenance', httpStatus: 503, attempts: 1 })
+        assert.strictEqual((await c1.getResult(url(), {})).attempts, 1)
+        assert.deepStrictEqual([srv.requests.length, fc.sleeps], [2, []])
+
+        //429者停抓: 其後之呼叫不送
+        step(429, '61')
+        await assert.rejects(() => c1.getResult(url(), {}), { kind: 'rateLimited', httpStatus: 429, attempts: 1 })
+        await assert.rejects(() => c1.getResult(url(), {}), { kind: 'rateLimited', httpStatus: null, code: null, attempts: 0 })
+        assert.deepStrictEqual([srv.requests.length, c1.stats.requests, fc.sleeps], [3, 3, []])
     })
 
-    it('Q17 fetch內建之閒置逾時(標頭、本體)歸timeout, 連線建立逾時與其他連線層錯誤歸network(以拋出同形錯誤之替身核對; 實際代碼之核對見規則帳本R14)', async function() {
-        let origFetch = globalThis.fetch
+    it('Q17 逾時類之連線層錯誤(等標頭、等本體、建立連線之逾時)歸timeout, 其他連線層錯誤歸network(以拋出同形錯誤之替身核對; 實際代碼之核對見規則帳本R14)', async function() {
         let fail = (code) => Object.assign(new TypeError('fetch failed'), { cause: { code } })
+        let broken = (err) => new Response(new ReadableStream({
+            start(ctl) {
+                ctl.error(err)
+            },
+        }), { status: 200 })
         let plan17 = [
             () => Promise.reject(fail('UND_ERR_HEADERS_TIMEOUT')),
-            () => Promise.resolve({ status: 200, text: () => Promise.reject(fail('UND_ERR_BODY_TIMEOUT')) }),
+            () => Promise.resolve(broken(fail('UND_ERR_BODY_TIMEOUT'))),
             () => Promise.reject(fail('UND_ERR_CONNECT_TIMEOUT')),
             () => Promise.reject(fail('ECONNREFUSED')),
             () => Promise.reject(new TypeError('fetch failed')),
         ]
         let evs = []
-        try {
-            globalThis.fetch = () => plan17.shift()()
-            let c = makeClient({ minGapMs: 0, retryTimes: 4, timeRetry: 1, onTrace: (e) => evs.push(e) })
-            await assert.rejects(() => c.getResult(url(), {}), (e) => e.attempts === 5 && e.kind === 'network' && e.cause === undefined)
-        }
-        finally {
-            globalThis.fetch = origFetch
-        }
-        assert.deepStrictEqual(kinds(evs).map((x) => x[1]), ['timeout', 'timeout', 'network', 'network', 'network'])
+        fc.mockFetch(() => plan17.shift()())
+        let c = makeClient({ minGapMs: 0, retryTimes: 4, timeRetry: 1, onTrace: (e) => evs.push(e) })
+        await assert.rejects(() => c.getResult(url(), {}), (e) => e.attempts === 5 && e.kind === 'network' && e.code === null && e.cause === undefined)
+        assert.deepStrictEqual(kinds(evs), [[1, 'timeout', null], [2, 'timeout', null], [3, 'timeout', null], [4, 'network', null], [5, 'network', null]])
         assert.ok(plan17.length === 0 && fc.pendingTimeouts() === 0, '各次嘗試皆應呼叫fetch且不殘留計時器')
     })
 
@@ -652,176 +716,15 @@ describe('api-request', function() {
         assert.strictEqual(new URL(srv.requests[0].url, srv.host).searchParams.get('currency'), 'a\'b')
     })
 
-    //stall, 會停頓之時鐘(替換假時鐘之mono與sleep): 每次推進至最早到期者之後另停頓late()毫秒, 其間到期者一併喚醒(真實之計時器於事件迴圈停頓後即如此)
-    //fetch以替身記錄各次請求實際起始之時刻與編號; 回傳 { now, starts, wait(ms), restore }
-    let stall = (late) => {
-        let t = 0
-        let seq = 0
-        let list = []
-        let running = false
-        let origFetch = globalThis.fetch
-        let starts = []
-        let mono = limitReads(() => t)
-        let pump = () => {
-            if (running || list.length === 0) {
-                return
-            }
-            running = true
-            setImmediate(() => {
-                running = false
-                mono.reset()
-                list.sort((a, b) => a.at - b.at || a.seq - b.seq)
-                t = Math.max(t, list[0].at) + late()
-                for (let x of list.filter((v) => v.at <= t)) {
-                    x.resolve()
-                }
-                list = list.filter((v) => v.at > t)
-                pump()
-            })
-        }
-        let wait = (ms) => new Promise((resolve) => {
-            list.push({ at: t + ms, seq: seq++, resolve })
-            pump()
-        })
-        timers.mono = mono
-        timers.sleep = wait
-        globalThis.fetch = async (u) => {
-            starts.push([Number(new URL(u).searchParams.get('i')), t])
-            return { status: 200, text: async () => '{"result":1}' }
-        }
-        return {
-            now: () => t,
-            starts,
-            wait,
-            restore: () => {
-                globalThis.fetch = origFetch
-            },
-        }
-    }
-
-    it('Q19 節流: 事件迴圈停頓使多個等待同時到期, 或計時器晚醒時, 任兩次相鄰起始仍至少相隔minGapMs; 依呼叫次序起始; 不足而再等者另送throttle', async function() {
-
-        //3個並行呼叫, 等待期間停頓至1000: 第2個即起始, 第3個須再等220(依各自到期即送者為 [0, 1000, 1000])
-        let first = true
-        let ck = stall(() => {
-            let ms = first ? 780 : 0
-            first = false
-            return ms
-        })
-        try {
-            let evs = []
-            let c = makeClient({ onTrace: (e) => evs.push(e) })
-            await Promise.all([0, 1, 2].map((i) => c.getResult(url(), { i })))
-            assert.deepStrictEqual(ck.starts, [[0, 0], [1, 1000], [2, 1220]])
-            assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait), [220, 440, 220])
-        }
-        finally {
-            ck.restore()
-        }
-
-        //依序呼叫而前一次晚醒30毫秒: 下一次自實際起始(250)算起, 只等1次170, 不是先等到預約之時刻再補等
-        let lates = [0, 30, 0, 0]
-        ck = stall(() => lates.shift())
-        try {
-            let evs = []
-            let c = makeClient({ onTrace: (e) => evs.push(e) })
-            await c.getResult(url(), { i: 0 })
-            await ck.wait(100)
-            await c.getResult(url(), { i: 1 })
-            await ck.wait(50)
-            await c.getResult(url(), { i: 2 })
-            assert.deepStrictEqual(ck.starts, [[0, 0], [1, 250], [2, 470]])
-            assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait), [120, 170])
-        }
-        finally {
-            ck.restore()
-        }
-
-        //隨機停頓(固定種子) × 並行數 × 間隔 × 呼叫時刻
-        let seed = 1793
-        let rnd = () => {
-            seed = (seed * 48271) % 2147483647
-            return seed / 2147483647
-        }
-        for (let gap of [1, 7, 220]) {
-            for (let num of [2, 5, 12]) {
-                for (let k = 0; k < 15; k++) {
-                    ck = stall(() => (rnd() < 0.5 ? 0 : Math.floor(rnd() * gap * 6)))
-                    try {
-                        let c = makeClient({ minGapMs: gap })
-                        let order = []
-                        await Promise.all(Array.from({ length: num }, async (_, i) => {
-                            if (rnd() < 0.5) {
-                                await ck.wait(Math.floor(rnd() * gap * 4))
-                            }
-                            order.push(i)
-                            await c.getResult(url(), { i })
-                        }))
-                        let label = `間隔${gap} 並行${num} 第${k}組 ${JSON.stringify(ck.starts)}`
-                        assert.deepStrictEqual(ck.starts.map((x) => x[0]), order, `應依呼叫次序起始: ${label}`)
-                        for (let i = 1; i < num; i++) {
-                            assert.ok(ck.starts[i][1] - ck.starts[i - 1][1] >= gap, `相鄰起始之間隔不足: ${label}`)
-                        }
-                    }
-                    finally {
-                        ck.restore()
-                    }
-                }
-            }
-        }
-    })
-
-    it('Q20 節流: 單調時鐘帶小數時, 事件之wait為實際之差, 交計時器者進位為整數毫秒(計時器捨去小數, 不進位即早醒)', async function() {
-        let evs = []
-        let c = makeClient({ onTrace: (e) => evs.push(e) })
-        let t = 0
-        let sleeps = []
-        timers.mono = limitReads(() => t)
-        timers.sleep = async (ms) => {
-            sleeps.push(ms)
-            t += ms
-        }
-        await c.getResult(url(), {})
-        t = 0.25
-        await c.getResult(url(), {})
-        assert.deepStrictEqual(sleeps, [220])
-        assert.deepStrictEqual(evs.filter((e) => e.type === 'throttle').map((e) => e.wait), [219.75])
-    })
-
     it('Q21 重試等待: 重試逾647次(次方溢位)時仍為有限值: timeRetry為0者一律0, 其餘為timeRetryMax', async function() {
-        let origFetch = globalThis.fetch
-        try {
-            globalThis.fetch = async () => ({ status: 503, text: async () => '{"error":{"code":13028}}' })
-            for (let [timeRetry, first, last] of [[0, 0, 0], [2, 2, 60000]]) {
-                let evs = []
-                let c = makeClient({ minGapMs: 0, timeRetry, retryTimes: 650, onTrace: (e) => evs.push(e) })
-                await assert.rejects(() => c.getResult(url(), {}), (e) => e.attempts === 651)
-                let ws = waits(evs).map((x) => x[1])
-                assert.ok(ws.length === 650 && ws.every((w) => Number.isFinite(w)) && ws[0] === first && ws[647] === last && ws[649] === last, `timeRetry為${timeRetry}之等待 ${ws.slice(-3)}`)
-            }
+        fc.mockFetch(async () => new Response('{"error":{"code":13028}}', { status: 503 }))
+        for (let [timeRetry, first, last] of [[0, 0, 0], [2, 2, 60000]]) {
+            let evs = []
+            let c = makeClient({ minGapMs: 0, timeRetry, retryTimes: 650, onTrace: (e) => evs.push(e) })
+            await assert.rejects(() => c.getResult(url(), {}), (e) => e.attempts === 651)
+            let ws = waits(evs).map((x) => x[1])
+            assert.ok(ws.length === 650 && ws.every((w) => Number.isFinite(w)) && ws[0] === first && ws[647] === last && ws[649] === last, `timeRetry為${timeRetry}之等待 ${ws.slice(-3)}`)
         }
-        finally {
-            globalThis.fetch = origFetch
-        }
-    })
-
-    it('Q22 節流: 時鐘被換掉而讀值早於上次起始時(單調時鐘不會發生; 測試中途還原假時鐘時會)不反覆等待, 請求照常送出', async function() {
-        let c = makeClient({})
-        let t = 5e12
-        let n = 0
-        timers.mono = limitReads(() => t)
-        timers.sleep = async (ms) => { //逾計時器上限之等待約1毫秒即醒
-            n++
-            if (n > 3) {
-                throw new Error('反覆等待')
-            }
-            t += ms > 2147483647 ? 1 : ms
-        }
-        await c.getResult(url(), {})
-        t = 7
-        await c.getResult(url(), {})
-        await c.getResult(url(), {})
-        assert.strictEqual(srv.requests.length, 3)
     })
 
     it('Q23 選項: 請求端直接收到之選項亦每鍵只讀一次, 業務鍵依序而debug、funLog最後(有無效之鍵而須警告時亦同)', function() {
@@ -843,91 +746,117 @@ describe('api-request', function() {
         assert.strictEqual(msgs.length, 1)
     })
 
-    //ticks, 等事件迴圈空轉n輪(供「應已結束」之判定, 免等不到時整案逾時)
-    let ticks = async (n) => {
-        for (let i = 0; i < n; i++) {
-            await new Promise((resolve) => {
-                setImmediate(resolve)
-            })
-        }
-        return 'pending'
-    }
-
-    it('Q24 節流: 某次送出之函數同步拋錯時, 該次照原樣拒絕而其後各次照間隔起始', async function() {
-        let first = true
-        let ck = stall(() => {
-            let ms = first ? 780 : 0
-            first = false
-            return ms
-        })
+    it('Q26 停抓: 429或10028用盡重試後10分鐘內, 對該主機之他次呼叫(含他請求端)不送出而為rateLimited; 剩餘不超過timeRetryMax者等待後送出; 他主機照送', async function() {
+        let other = await startServer((req, res) => ok(res))
         try {
-            let c = makeClient({})
-            let err = new TypeError('mock')
-            let n = 0
-            Object.defineProperty(c.stats, 'requests', {
-                get: () => n,
-                set: (v) => {
-                    n = v
-                    if (v === 2) {
-                        throw err
-                    }
-                },
+            for (let st of [429, 400]) {
+                renew()
+                let evs = []
+                let c = makeClient({ minGapMs: 0, retryTimes: 1, onTrace: (e) => evs.push(e) })
+                S.plan.push((req, res) => sendJson(res, st, ERR(10028)), (req, res) => sendJson(res, st, ERR(10028)))
+                await assert.rejects(() => c.getResult(url(), {}), { kind: 'rateLimited', httpStatus: st, code: 10028, attempts: 2 })
+                assert.deepStrictEqual(evs.map((e) => e.type), ['attempt', 'retry', 'attempt']) //底層之停抓事件不外送
+
+                //未送出者: 無嘗試之事件, 不計入請求數
+                evs.length = 0
+                let c2 = makeClient({ minGapMs: 0, onTrace: (e) => evs.push(e) })
+                let msg = 'request failed: kind[rateLimited] status[null] attempts[0]'
+                await assert.rejects(() => c2.getResult(url(), {}), { message: msg, kind: 'rateLimited', httpStatus: null, code: null, attempts: 0 })
+                assert.deepStrictEqual([srv.requests.length, c2.stats.requests, evs], [2, 0, []])
+                assert.strictEqual((await c2.getResult(`${other.host}/x`, {})).attempts, 1)
+
+                //剩餘60001毫秒者不送, 60000者等待(以throttle通知)
+                evs.length = 0
+                fc.set(fc.now() + 600000 - 60001)
+                await assert.rejects(() => c2.getResult(url(), {}), { message: msg })
+                fc.set(fc.now() + 1)
+                assert.strictEqual((await c2.getResult(url(), {})).attempts, 1)
+                assert.deepStrictEqual(evs.map((e) => [e.type, e.wait]), [['throttle', 60000], ['attempt', undefined]])
+                assert.strictEqual((await c.getResult(url(), {})).attempts, 1)
+            }
+
+            //已送出而待重試者, 其間他次呼叫使該主機停抓: 不再送出; 狀態與代碼為null(不帶前一次嘗試之500與-32602), attempts只計已送出者
+            renew()
+            let hold = null
+            let arrived = new Promise((resolve) => {
+                S.plan.push((req, res) => {
+                    hold = res
+                    resolve()
+                }, (req, res) => sendJson(res, 429, ERR(10028)))
             })
-            let ps = [0, 1, 2, 3].map((i) => c.getResult(url(), { i }).then(() => 'ok', (e) => e))
-            let r = await Promise.race([Promise.all(ps), ticks(200)])
-            assert.ok(Array.isArray(r), '其後各次應起始')
-            assert.ok(r[1] === err && r.filter((x) => x === 'ok').length === 3, '只有該次拒絕, 錯誤照原樣')
-            assert.deepStrictEqual(ck.starts, [[0, 0], [2, 1220], [3, 1440]], '自該次送出之時刻(1000)起算間隔')
+            let p = assert.rejects(makeClient({ minGapMs: 0 }).getResult(url(), {}), { message: 'request failed: kind[rateLimited] status[null] attempts[1]', kind: 'rateLimited', httpStatus: null, code: null, attempts: 1 })
+            await arrived
+            await assert.rejects(makeClient({ minGapMs: 0, retryTimes: 0 }).getResult(url(), {}), { kind: 'rateLimited', httpStatus: 429, attempts: 1 })
+            sendJson(hold, 500, ERR(-32602))
+            await p
+            assert.strictEqual(srv.requests.length, 2)
         }
         finally {
-            ck.restore()
+            await other.close()
         }
     })
 
-    it('Q25 節流: 某次之等待被拒絕時, 該次照原樣拒絕而起始權交給下一個; 其前者尚未起始時, 其後者不得越過', async function() {
-        let origFetch = globalThis.fetch
-        let t = 0
-        let ws = []
-        let starts = []
-        timers.mono = limitReads(() => t)
-        timers.sleep = (ms) => new Promise((resolve, reject) => {
-            ws.push({ ms, resolve, reject })
+    it('Q27 回應本體超過64 MiB者中止而為tooLarge, 不重試', async function() {
+        for (let [n, kind] of [[67108865, 'tooLarge'], [67108864, 'network']]) { //恰為上限者照收(此處只送出一部分即斷線)
+            renew()
+            S.plan.push((req, res) => {
+                res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': n })
+                res.write('{"result"', () => res.socket.destroy())
+            })
+            let httpStatus = kind === 'tooLarge' ? 200 : null
+            await assert.rejects(() => makeClient({ minGapMs: 0, retryTimes: 0 }).getResult(url(), {}), { kind, httpStatus, code: null, attempts: 1 }, String(n))
+        }
+        renew()
+        S.plan.push((req, res) => {
+            res.writeHead(200, { 'Content-Length': 67108865 })
+            res.write('x')
         })
-        globalThis.fetch = async (u) => {
-            starts.push([Number(new URL(u).searchParams.get('i')), t])
-            return { status: 200, text: async () => '{"result":1}' }
-        }
-        try {
-            let c = makeClient({})
-            let call = (i) => c.getResult(url(), { i }).then(() => 'ok', (e) => e)
-            await call(0)
+        await assert.rejects(() => makeClient({ minGapMs: 0 }).getResult(url(), {}), { kind: 'tooLarge', attempts: 1 })
+        assert.strictEqual(srv.requests.length, 1)
+    })
 
-            //依預約之等待被拒絕, 其後者先醒: 仍待其前者起始, 再照間隔起始
-            let ps = [1, 2, 3].map(call)
-            assert.deepStrictEqual(ws.map((w) => w.ms), [220, 440, 660])
-            let err = new Error('mock')
-            ws[1].reject(err)
-            t = 660
-            ws[2].resolve()
-            assert.ok(await Promise.race([ps[1], ticks(20)]) === err, '該次應照原樣拒絕')
-            await ticks(20)
-            assert.deepStrictEqual(starts, [[0, 0]], '其後者不得越過尚未起始者')
-            ws[0].resolve()
-            assert.strictEqual(await Promise.race([ps[0], ticks(20)]), 'ok')
-            await ticks(20)
-            assert.deepStrictEqual([ws.length, ws[3] && ws[3].ms], [4, 220], '下一個應輪到並照間隔等待')
+    it('Q28 執行參數之極值: 極大值、Infinity、NaN、非數字之字串、負數皆不拋錯而照常請求; 超過底層範圍者以其上限計', async function() {
+        for (let k of ['minGapMs', 'retryTimes', 'timeRetry', 'timeRetryMax', 'timeRequest']) {
+            for (let v of [Number.MAX_SAFE_INTEGER, Number.MAX_VALUE, 4294967296, 4294967295, 2147483648, 2147483647, 300001, 300000, 1, 0, -0, -1, 1.5, Infinity, -Infinity, NaN, 'x', '', ' ', '4294967295', '9007199254740993', true, null, [], {}, () => {}]) {
+                renew()
+                let r = await makeClient({ [k]: v }).getResult(url(), {})
+                assert.deepStrictEqual([r.attempts, srv.requests.length], [1, 1], `${k} ${String(v)}`)
+            }
+        }
 
-            //重查間隔之等待被拒絕: 亦交給下一個, 間隔自上次實際起始算起
-            let last = call(4)
-            ws[3].reject(err)
-            assert.ok(await Promise.race([ps[2], ticks(20)]) === err, '該次應照原樣拒絕')
-            t = 1100
-            ws[4].resolve()
-            assert.strictEqual(await Promise.race([last, ticks(20)]), 'ok')
-            assert.deepStrictEqual(starts, [[0, 0], [1, 660], [4, 1100]])
+        //timeRequest: 各值實際登記之逾時毫秒數
+        let hung = []
+        for (let [v, ms] of [[1, 1], ['299999', 299999], [300000, 300000], [300001, 300000], [2147483647, 300000], [2147483648, 60000], [0, 60000]]) {
+            renew()
+            let seen = new Promise((resolve) => {
+                S.plan.push((req, res) => {
+                    hung.push(res)
+                    resolve()
+                })
+            })
+            let done = assert.rejects(makeClient({ retryTimes: 0, timeRequest: v }).getResult(url(), {}), { kind: 'timeout' })
+            await seen
+            assert.deepStrictEqual(fc.pendingDelays(), [ms], String(v))
+            fc.fireTimeouts()
+            await done
         }
-        finally {
-            globalThis.fetch = origFetch
-        }
+
+        //同一主機並行1000個(以不回應之替身代替連線; 各請求於逾時才結束, 故皆同時在途)
+        renew()
+        let n = 0
+        let allSent = new Promise((resolve) => {
+            fc.mockFetch((u, { signal }) => new Promise((_resolve, reject) => {
+                signal.addEventListener('abort', () => reject(signal.reason))
+                n++
+                if (n === 1000) {
+                    resolve()
+                }
+            }))
+        })
+        let c = makeClient({ minGapMs: 0, retryTimes: 0 })
+        let ps = Array.from({ length: 1000 }, () => assert.rejects(c.getResult(url(), {}), { kind: 'timeout' }))
+        await allSent
+        fc.fireTimeouts()
+        await Promise.all(ps)
     })
 })

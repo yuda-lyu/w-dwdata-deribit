@@ -4,11 +4,12 @@ import isday from 'wsemi/src/isday.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import addDay from 'wsemi/src/addDay.mjs'
+import date2dayTZ from 'wsemi/src/date2dayTZ.mjs'
 import getTimeBetween from 'wsemi/src/getTimeBetween.mjs'
 import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
-import timers from './timers.mjs'
-import { fail, needStr, needPath, needRange, optReader, pickOpt, toNum } from './opts.mjs'
+import runtime from './runtime.mjs'
+import { fail, needStr, needPath, needRange, optReader, toNum } from './opts.mjs'
 import { invalidResponse } from './request.mjs'
 import { hasFile, hasSaved, chkTarget, readFile } from './files.mjs'
 import toAbsPath from './toAbsPath.mjs'
@@ -114,8 +115,8 @@ let tradesOfCsv = (text) => {
 }
 
 
-//dayOfTs, 毫秒時間戳所屬之UTC日('YYYY-MM-DD'); 時間戳須在年份0000~9999內(必須參數之時間戳以iseint之'timestamp'限定)。wsemi無毫秒轉日字串之函數
-let dayOfTs = (ts) => new Date(ts).toISOString().slice(0, 10)
+//dayOfTs, 毫秒時間戳所屬之UTC日('YYYY-MM-DD'); 時間戳須在年份0000~9999內(必須參數之時間戳以iseint之'timestamp'限定), 範圍外與無效者為空字串
+let dayOfTs = (ts) => date2dayTZ(ts, 'UTC')
 
 
 //tsOfDay, 已通過wsemi之isday之UTC日('YYYY-MM-DD')之起點毫秒
@@ -156,7 +157,7 @@ let isBeforeServed = (ts, start) => start === null || ts < tsOfDay(dayOfTs(start
 let getTradesStart = async (client, host, currency, kind) => {
     needStr('currency', currency)
     needStr('kind', kind)
-    let r = await client.getResult(`${host}${API_TRADES}`, { currency, kind, start_timestamp: 0, end_timestamp: timers.now(), count: 1, sorting: 'asc' })
+    let r = await client.getResult(`${host}${API_TRADES}`, { currency, kind, start_timestamp: 0, end_timestamp: runtime.timers.now(), count: 1, sorting: 'asc' })
     let trades = r.result.trades
     if (!Array.isArray(trades)) {
         throw invalidResponse(r)
@@ -323,14 +324,14 @@ let saveTrades = async (client, host, currency, kind, fdTrades, dayStart, opt = 
     let dayEnd = rd.strict('dayEnd', null, isday, 'a day string in YYYY-MM-DD')
     let timeGrace = rd.int('timeGrace', 600000, { use: 'timer' }, 'an integer between 0 and 2147483647')
     let netFailTimes = rd.int('netFailTimes', 3, { use: 'count' }, 'an integer between 0 and 4294967295')
-    let count = readCount(pickOpt(rd, ['count', 'debug', 'funLog']), client.log)
+    let count = readCount(rd.pick(['count', 'debug', 'funLog']), client.log)
     let trace = client.trace
 
     //fd, 每日檔之資料夾於呼叫當下定案: 下載期間工作目錄改變者仍查、寫於原處
     let fd = toAbsPath(fdTrades)
 
     //lastDone, 最近一個已完整之日(其日終 + 寬限不晚於現在): 現在減寬限所在UTC日之前一日
-    let lastDone = addDay(dayOfTs(timers.now() - timeGrace), -1)
+    let lastDone = addDay(dayOfTs(runtime.timers.now() - timeGrace), -1)
 
     //dayLast, 範圍之迄日(含): 未給dayEnd或晚於已完整之日者取後者; 日字串為固定寬度之標準寫法, 字串比較即先後
     let dayLast = dayEnd === null || dayEnd > lastDone ? lastDone : dayEnd

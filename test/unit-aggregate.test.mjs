@@ -56,6 +56,7 @@ describe('unit-aggregate', function() {
         //日之起點與時間戳所屬之UTC日(日字串之判定由wsemi之isday, 於saveTrades之dayStart、dayEnd核對, 見api-download D6、D11)
         assert.ok(tsOfDay('2024-03-01') === Date.UTC(2024, 2, 1) && tsOfDay('0099-12-31') === -59011545600000, '日之起點不符')
         assert.ok(dayOfTs(Date.UTC(2024, 2, 1) - 1) === '2024-02-29' && dayOfTs(Date.UTC(2024, 2, 1)) === '2024-03-01' && dayOfTs(-1) === '1969-12-31', '時間戳所屬之日不符')
+        assert.deepEqual([NaN, Infinity, Date.UTC(10000, 0, 1), undefined, null].map(dayOfTs), ['', '', '', '', ''])
     })
 
     it('A3 binOf、cellKeyOf: 價性級(百分比與標準化)與日數級', function() {

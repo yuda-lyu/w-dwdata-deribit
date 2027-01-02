@@ -29,7 +29,7 @@
 <nav >
     
     
-    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WDwdataDeribit">WDwdataDeribit</a></li><li><a href="global.html#aggregateTrades">aggregateTrades</a></li><li><a href="global.html#cellKeyOf">cellKeyOf</a></li><li><a href="global.html#classifyResult">classifyResult</a></li><li><a href="global.html#downloadTrades">downloadTrades</a></li><li><a href="global.html#downloadVolIndex">downloadVolIndex</a></li><li><a href="global.html#getTradesStart">getTradesStart</a></li><li><a href="global.html#makeClient">makeClient</a></li><li><a href="global.html#normalizeTrade">normalizeTrade</a></li><li><a href="global.html#parseInstrument">parseInstrument</a></li><li><a href="global.html#readTrades">readTrades</a></li><li><a href="global.html#saveTrades">saveTrades</a></li><li><a href="global.html#saveVolIndex">saveVolIndex</a></li><li><a href="global.html#summarizeCells">summarizeCells</a></li><li><a href="global.html#summarizeRange">summarizeRange</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#WDwdataDeribit">WDwdataDeribit</a></li><li><a href="global.html#aggregateTrades">aggregateTrades</a></li><li><a href="global.html#cellKeyOf">cellKeyOf</a></li><li><a href="global.html#downloadTrades">downloadTrades</a></li><li><a href="global.html#downloadVolIndex">downloadVolIndex</a></li><li><a href="global.html#getTradesStart">getTradesStart</a></li><li><a href="global.html#makeClient">makeClient</a></li><li><a href="global.html#normalizeTrade">normalizeTrade</a></li><li><a href="global.html#parseInstrument">parseInstrument</a></li><li><a href="global.html#readTrades">readTrades</a></li><li><a href="global.html#saveTrades">saveTrades</a></li><li><a href="global.html#saveVolIndex">saveVolIndex</a></li><li><a href="global.html#summarizeCells">summarizeCells</a></li><li><a href="global.html#summarizeRange">summarizeRange</a></li></ul>
     
 </nav>
 
@@ -141,7 +141,8 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立Deribit公開行情之下載器(不需金鑰，只送公開之查詢參數)：選擇權逐筆成交之每日檔、彙整為格與每日基本量、隱含波動指數。
-同一下載器之並行呼叫共用同一個節流(相鄰兩次請求之起始至少相隔opt.minGapMs)，故可同時對不同日期範圍呼叫saveTrades。</p>
+對同一主機相鄰兩次請求之起始至少相隔opt.minGapMs：同一行程之同一執行緒內之全部呼叫共用此節流(不分下載器，前後兩者取較大之間隔)，故可同時對不同日期範圍呼叫saveTrades。
+429(或錯誤代碼10028)用盡重試、或其Retry-After超過opt.timeRetryMax時，於Retry-After所示之時間(無則10分鐘，至多24小時)內停抓該主機：其間同一行程之全部呼叫皆不送出而以kind為'rateLimited'拒絕(剩餘時間不超過opt.timeRetryMax者等待後送出)。</p>
 <p>選項檢測：opt須為一般物件(原型為Object.prototype或null)，只讀其自有屬性，每鍵只讀一次；opt為undefined、null視為未給，非一般物件(陣列、函數、類別實例、Map、已撤銷之Proxy等)即拋'invalid opt: must be a readable object'(因含決定下載來源之選項)。
 決定下載來源者(hostHistory、hostLive)給了而無效或讀取拋錯即拋(訊息為'invalid opt.&lt;名稱&gt;: must be &lt;種類&gt;'，不帶輸入值)，不改用預設；
 opt.proxy已移除：給了(非undefined、null)或讀取拋錯即拋'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY'(先於任何連網)。
@@ -429,7 +430,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>相鄰兩次請求之起始最小間隔毫秒數(非負整數，上限2147483647)</p></td>
+            <td class="description last"><p>對同一主機相鄰兩次請求之起始最小間隔毫秒數(非負整數，上限2147483647)</p></td>
         </tr>
 
     
@@ -469,7 +470,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>請求失敗後之重試次數(0~4294967295之整數)，0代表不重試</p></td>
+            <td class="description last"><p>請求失敗後之重試次數(0~4294967295之整數，超過2147483647者以其計)，0代表不重試</p></td>
         </tr>
 
     
@@ -509,7 +510,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>第i次重試前等待timeRetry*3^(i-1)毫秒(預設1、3、9秒；非負整數，上限2147483647)，每次等待不超過timeRetryMax</p></td>
+            <td class="description last"><p>第i次重試前等待timeRetry*3^(i-1)毫秒(預設1、3、9秒；非負整數，上限2147483647)，每次等待不超過timeRetryMax；429或503附Retry-After者改等其值</p></td>
         </tr>
 
     
@@ -549,7 +550,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>每次重試等待之上限毫秒數(非負整數，上限2147483647)</p></td>
+            <td class="description last"><p>每次等待之上限毫秒數(非負整數，上限2147483647)；429或503之Retry-After超過此值時不再重試</p></td>
         </tr>
 
     
@@ -589,7 +590,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>單一請求之逾時毫秒數(正整數，上限2147483647，自送出至收完回應)</p></td>
+            <td class="description last"><p>單一請求之逾時毫秒數(正整數，上限2147483647，超過300000者以其計；自送出至收完回應)</p></td>
         </tr>
 
     
@@ -627,7 +628,7 @@ test()
                 </td>
             
 
-            <td class="description last"><p>觀察回調(同步、凍結之事件、拋錯與回傳之rejection皆忽略)，事件：{ type: 'throttle', wait }(節流而等待)、{ type: 'attempt', attempt, kind, httpStatus }(每次請求後)、{ type: 'retry', attempt, wait, kind }(重試前之等待)、{ type: 'day', day, state, n, kind }(saveTrades處理完一日，state為'skipped'、'saved'、'failed'、'notRequested')、{ type: 'halt', day, reason }(saveTrades停止本次執行之後續請求)</p></td>
+            <td class="description last"><p>觀察回調(同步、凍結之事件、拋錯與回傳之rejection皆忽略)，事件：{ type: 'throttle', wait }(節流或停抓而等待)、{ type: 'attempt', attempt, kind, httpStatus }(每次請求後)、{ type: 'retry', attempt, wait, kind }(重試前之等待)、{ type: 'day', day, state, n, kind }(saveTrades處理完一日，state為'skipped'、'saved'、'failed'、'notRequested')、{ type: 'halt', day, reason }(saveTrades停止本次執行之後續請求)</p></td>
         </tr>
 
     
@@ -1614,165 +1615,6 @@ test()
 
     
 
-    <h4 class="name" id="classifyResult"><span class="type-signature"></span>classifyResult<span class="signature">(r)</span><span class="type-signature"> &rarr; {Object}</span></h4>
-
-    
-
-
-
-
-<dl class="details">
-    
-    <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>將一次請求之結果分類(內部使用)。
-kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result，例如代理之HTML頁面)、'rateLimited'(429或錯誤代碼10028)、'maintenance'(503，交易所維護)、'badRequest'(400，參數有誤)、'httpError'(其餘之HTTP狀態，5xx重試，其餘不重試)、'timeout'(逾時)、'network'(連線錯誤等無回應)。</p></li></ul></dd>
-    
-
-    
-    <dt class="tag-source">Source:</dt>
-    <dd class="tag-source"><ul class="dummy"><li>
-        <a href="request.mjs.html">request.mjs</a>, <a href="request.mjs.html#line29">line 29</a>
-    </li></ul></dd>
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-</dl>
-
-
-
-
-
-
-
-
-
-
-
-
-
-    <h5 class="h5-parameters">Parameters:</h5>
-    
-
-<table class="params">
-    <thead>
-    <tr>
-        
-        <th>Name</th>
-        
-
-        <th>Type</th>
-
-        
-
-        
-
-        <th class="last">Description</th>
-    </tr>
-    </thead>
-
-    <tbody>
-    
-
-        <tr>
-            
-                <td class="name"><code>r</code></td>
-            
-
-            <td class="type">
-            
-                
-<span class="param-type">Object</span>
-
-
-
-            
-            </td>
-
-            
-
-            
-
-            <td class="description last"><p>{ status, json, err, aborted }，status為HTTP狀態(無回應或本文未收完時null)，json為解析後之回應本文(無法解析時null)，err為連線層錯誤，aborted為是否因逾時而中止</p></td>
-        </tr>
-
-    
-    </tbody>
-</table>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-<h5 class="h5-returns">Returns:</h5>
-
-        
-<div class="param-desc">
-    <p>回傳物件 { kind, httpStatus, code, retry }，code為回應內錯誤物件之數字代碼(無則null)，retry為是否重試</p>
-</div>
-
-
-
-<dl class="param-type">
-    <dt>
-        Type
-    </dt>
-    <dd>
-        
-<span class="param-type">Object</span>
-
-
-
-    </dd>
-</dl>
-
-    
-
-
-
-        
-            
-
-    
-
     <h4 class="name" id="downloadTrades"><span class="type-signature type-signature-async">(async) </span>downloadTrades<span class="signature">(client, host, currency, kind, tStart, tEnd, opt<span class="signature-attributes">opt</span>, getStart<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
 
     
@@ -1791,7 +1633,7 @@ kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line187">line 187</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line188">line 188</a>
     </li></ul></dd>
     
 
@@ -2883,7 +2725,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line145">line 145</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line146">line 146</a>
     </li></ul></dd>
     
 
@@ -3108,15 +2950,17 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立請求端(內部使用)：以Node內建之fetch送GET(帶Accept: application/json，不跟隨轉址；是否經代理依Node之設定，須設環境變數NODE_USE_ENV_PROXY=1或啟動參數--use-env-proxy才讀HTTPS_PROXY等)。
-相鄰兩次請求之起始至少相隔minGapMs(同一請求端之並行呼叫共用此節流，依呼叫次序起始；等待後以單調時鐘重查與上次實際起始之間隔，不足再等，故事件迴圈停頓後亦不會連續送出)；失敗時重試retryTimes次，第i次前等待timeRetry*3^(i-1)毫秒(不超過timeRetryMax；回應之Retry-After不讀)。
+對同一主機相鄰兩次請求之起始至少相隔minGapMs(同一行程之同一執行緒內共用此節流，不分請求端，前後兩者取較大之間隔；依呼叫次序起始，以單調時鐘計)；失敗時重試retryTimes次，第i次前等待timeRetry*3^(i-1)毫秒(不超過timeRetryMax)，429或503附Retry-After者改等其值，超過timeRetryMax則不再重試。
+429或錯誤代碼10028用盡重試、或429之Retry-After超過上限時，於Retry-After所示之時間(無則10分鐘，至多24小時)內停抓該主機：其間之呼叫(含他次呼叫)剩餘時間不超過timeRetryMax者等待，超過者不送出而以kind為'rateLimited'、httpStatus與code為null拒絕(attempts只計已送出者)。
+kind：'ok'(HTTP 2xx且回應有result)、'invalidResponse'(HTTP 2xx而無result，例如代理之HTML頁面；重試)、'rateLimited'(429或錯誤代碼10028，重試；或停抓期間而未送出)、'maintenance'(503，交易所維護；重試)、'badRequest'(400，參數有誤；不重試)、'httpError'(其餘之HTTP狀態，5xx重試，其餘不重試)、'timeout'(逾時或連線建立逾時，重試)、'network'(連線錯誤等無回應，或本體中斷，重試；429之本體中斷者仍為rateLimited)、'tooLarge'(本體超過64 MiB，不重試)。
 選項為執行參數(經wsemi之getOptReader之rd.int讀取)：undefined與null視為未給(用預設)，給了而無效(非整數、Infinity、'0x10'、負數、超出範圍等)或讀取拋錯改用預設，不拋錯；整數類接受數字字串並轉為數值；opt須為一般物件，否則各鍵視為未給(不拋錯)。opt.debug為true時另輸出警告(不含輸入值)。
-觀察回調opt.onTrace(同步、凍結之事件、拋錯忽略)之事件：{ type: 'throttle', wait }(節流而等待，每次等待各一)、{ type: 'attempt', attempt, kind, httpStatus }(每次請求後)、{ type: 'retry', attempt, wait, kind }(重試前之等待)。</p></li></ul></dd>
+觀察回調opt.onTrace(同步、凍結之事件、拋錯忽略)之事件：{ type: 'throttle', wait }(起始前之等待：節流或停抓之剩餘時間，每次等待各一)、{ type: 'attempt', attempt, kind, httpStatus }(每次請求後)、{ type: 'retry', attempt, wait, kind }(重試前之等待)。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="request.mjs.html">request.mjs</a>, <a href="request.mjs.html#line76">line 76</a>
+        <a href="request.mjs.html">request.mjs</a>, <a href="request.mjs.html#line112">line 112</a>
     </li></ul></dd>
     
 
@@ -3288,7 +3132,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
                 </td>
             
 
-            <td class="description last"><p>相鄰兩次請求之起始最小間隔毫秒數(非負整數，上限2147483647)</p></td>
+            <td class="description last"><p>對同一主機相鄰兩次請求之起始最小間隔毫秒數(非負整數，上限2147483647)</p></td>
         </tr>
 
     
@@ -3328,7 +3172,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
                 </td>
             
 
-            <td class="description last"><p>請求失敗後之重試次數(0~4294967295之整數)，0代表不重試</p></td>
+            <td class="description last"><p>請求失敗後之重試次數(0~4294967295之整數，超過2147483647者以其計)，0代表不重試</p></td>
         </tr>
 
     
@@ -3408,7 +3252,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
                 </td>
             
 
-            <td class="description last"><p>每次重試等待之上限毫秒數(非負整數，上限2147483647)</p></td>
+            <td class="description last"><p>每次等待之上限毫秒數(非負整數，上限2147483647)；429或503之Retry-After超過此值時不再重試</p></td>
         </tr>
 
     
@@ -3448,7 +3292,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
                 </td>
             
 
-            <td class="description last"><p>單一請求之逾時毫秒數(正整數，上限2147483647，自送出至收完回應)</p></td>
+            <td class="description last"><p>單一請求之逾時毫秒數(正整數，上限2147483647，超過300000者以其計；自送出至收完回應)</p></td>
         </tr>
 
     
@@ -3563,7 +3407,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line52">line 52</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line53">line 53</a>
     </li></ul></dd>
     
 
@@ -3724,7 +3568,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line27">line 27</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line28">line 28</a>
     </li></ul></dd>
     
 
@@ -3887,7 +3731,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line422">line 422</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line423">line 423</a>
     </li></ul></dd>
     
 
@@ -4101,7 +3945,7 @@ continuation須為有限數字或十進位之數字字串，給了(非undefined�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line287">line 287</a>
+        <a href="trades.mjs.html">trades.mjs</a>, <a href="trades.mjs.html#line288">line 288</a>
     </li></ul></dd>
     
 
@@ -5425,7 +5269,7 @@ shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WDwdataDeribit.mjs.html">WDwdataDeribit.mjs</a>, <a href="WDwdataDeribit.mjs.html#line65">line 65</a>
+        <a href="WDwdataDeribit.mjs.html">WDwdataDeribit.mjs</a>, <a href="WDwdataDeribit.mjs.html#line66">line 66</a>
     </li></ul></dd>
     
 
@@ -5710,7 +5554,7 @@ shortShare日數級 ≤ 1之口數占比；otmCallShare買權價性第6級以上
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Jan 01 2027 10:28:32 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Jan 02 2027 14:27:27 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

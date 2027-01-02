@@ -94,7 +94,7 @@ console.log(s.total, s.pcr, s.atmIv)
 
 ## Functions
 
-`WDwdataDeribit(opt)` 回傳下列函式與 `stats`(累計送出之請求數 `{ requests }`)。非同步者回傳 Promise(必須參數無效時 reject，先於任何連網與寫檔)；同步者無效時拋錯。所有錯誤訊息為 `invalid <名稱>: must be <種類>` 之固定詞彙(路徑含純空白之段者為 `must not contain a blank path segment`)，不帶輸入值、網址與路徑。
+`WDwdataDeribit(opt)` 回傳下列函式與 `stats`(累計送出之請求數 `{ requests }`)。非同步者回傳 Promise(必須參數無效時 reject，先於任何連網與寫檔)；同步者無效時拋錯。所有錯誤訊息為 `invalid <名稱>: must be <種類>` 之固定詞彙(路徑含純空白之段者為 `must not contain a blank path segment`，含不成對之代理碼元者為 `must not contain a lone surrogate`)，不帶輸入值、網址與路徑。
 
 | 函式 | 作用 |
 |---|---|
@@ -109,9 +109,9 @@ console.log(s.total, s.pcr, s.atmIv)
 | `downloadVolIndex(currency, tStart, tEnd, opt)` | 下載區間內之隱含波動指數(DVOL)：依回應之 `continuation` 往前續頁、依時刻去重、遞增排序，範圍外之點與時刻不是有限之數字(含數字字串)之點濾除(某次回應之點全部如此者為回應格式不符，見〈Retry, failure and stop〉)。回 `[[時刻, 開, 高, 低, 收], …]` |
 | `saveVolIndex(currency, fp, tStart, tEnd, opt)` | 同上並存成單一 CSV(欄 `ts,open,high,low,close`；先寫暫存檔再改名，見〈Storage layout〉；整檔重寫)；`fp` 之位置不能寫者於下載前即 reject。回 `{ n, from, to }` |
 
-- `currency`：幣別(如 `'ETH'`、`'BTC'`)；`kind`：種類(如 `'option'`)；`tStart`、`tEnd`：毫秒時間戳(數字或數字字串)，區間語意見〈Time ranges〉；`fdTrades`：每日檔之資料夾，`fp`：輸出之檔案路徑，兩者皆不得為純空白或含純空白之段；`dayStart`、`opt.dayEnd`：UTC 日 `'YYYY-MM-DD'`(日為單位，`opt.dayEnd` 含該日)。
+- `currency`：幣別(如 `'ETH'`、`'BTC'`)；`kind`：種類(如 `'option'`)；`tStart`、`tEnd`：毫秒時間戳(數字或數字字串)，區間語意見〈Time ranges〉；`fdTrades`：每日檔之資料夾，`fp`：輸出之檔案路徑，兩者皆不得為純空白、含純空白之段，或含不成對之代理碼元(無法以 UTF-8 表示，寫入會落到另一個名稱)；`dayStart`、`opt.dayEnd`：UTC 日 `'YYYY-MM-DD'`(日為單位，`opt.dayEnd` 含該日)。
 - 逐筆成交走歷史主機(`opt.hostHistory`，預設 `https://history.deribit.com`；含最近 2 小時，但只供應最近約 2 年，見〈History range〉；即時主機只有近期)，波動指數走即時主機(`opt.hostLive`，預設 `https://www.deribit.com`；歷史主機無此端點，ETH 自 2021-03-24 起)。
-- 並行呼叫同一下載器之 `saveTrades`(例如對不同日期範圍)共用同一個節流，總請求速率不變。
+- 並行呼叫 `saveTrades`(例如對不同日期範圍)共用同一個節流，總請求速率不變；不同之下載器亦同，見〈Throttle〉。
 
 ### History range
 
@@ -161,11 +161,11 @@ listEmpty()
 | 選項 | 預設 | 說明 |
 |---|---|---|
 | `hostHistory`、`hostLive` | 見上 | 決定下載來源：須為 http(s) 網址且不帶帳密、查詢與片段；給了而無效或讀取拋錯即拋，不改用預設 |
-| `minGapMs` | 220 | 相鄰兩次請求之起始最小間隔(毫秒) |
-| `retryTimes` | 3 | 請求失敗後之重試次數(0 ~ 4294967295 之整數)，0 為不重試 |
-| `timeRetry` | 1000 | 第 i 次重試前等待 `timeRetry × 3^(i−1)` 毫秒(預設 1、3、9 秒)，0 為不等待 |
-| `timeRetryMax` | 60000 | 每次等待之上限(毫秒) |
-| `timeRequest` | 60000 | 單一請求自送出至收完回應之逾時(毫秒)；`fetch` 另有固定之上限：建立連線 10 秒、等回應標頭與本體閒置各 300 秒(見〈Breaking changes〉) |
+| `minGapMs` | 220 | 對同一主機相鄰兩次請求之起始最小間隔(毫秒)；同一行程之全部下載器共用，見〈Throttle〉 |
+| `retryTimes` | 3 | 請求失敗後之重試次數(0 ~ 4294967295 之整數，超過 2147483647 者以其計)，0 為不重試 |
+| `timeRetry` | 1000 | 第 i 次重試前等待 `timeRetry × 3^(i−1)` 毫秒(預設 1、3、9 秒)；0 只指此等待為 0，429 或 503 附 `Retry-After` 者仍依其值等待 |
+| `timeRetryMax` | 60000 | 每次等待之上限(毫秒)；429 或 503 之 `Retry-After` 超過此值時不再重試；停抓期間願意等待之上限亦為此值，見〈Retry, failure and stop〉 |
+| `timeRequest` | 60000 | 單一請求自送出至收完回應之逾時(毫秒)，超過 300000 者以 300000 計；`fetch` 另有固定之上限：建立連線 10 秒(亦為 `timeout`) |
 | `onTrace` | 無 | 觀察回調，見〈onTrace〉 |
 | `debug`、`funLog` | `false`、`console.warn` | `debug: true` 時，非預期之選項改用預設會輸出警告(固定詞彙，不含輸入值)，由 `funLog(msg, { fn, reason, key })` 輸出；每個行程對每個函數與鍵警告一次，同一情形再次發生不再輸出。`downloadTrades`、`saveTrades` 於呼叫時未給者沿用此處所給 |
 
@@ -211,15 +211,21 @@ listEmpty()
 
 抓與用分開：本套件只負責抓與重試；請求失敗不算缺數據、不標註、不寫檔，下次執行再抓。
 
-- **重試**：每次請求失敗時重試 `retryTimes` 次，第 i 次前等待 `timeRetry × 3^(i−1)` 毫秒(不超過 `timeRetryMax`)。重試之情形：連線錯誤(`network`)、逾時(`timeout`)、HTTP 5xx(含 503 維護 `maintenance`)、HTTP 429 或錯誤代碼 10028(流量限制 `rateLimited`，HTTP 200 而帶此代碼者亦同)、HTTP 2xx 而回應無 `result`(`invalidResponse`，如代理之 HTML 頁面)；400(`badRequest`)與其餘 4xx、3xx 不重試(轉址不跟隨)。回應之 `Retry-After` 不讀，等待只依上式。請求成功時不多送請求、不多等待。
+- **重試**：每次請求失敗時重試 `retryTimes` 次，第 i 次前等待 `timeRetry × 3^(i−1)` 毫秒(不超過 `timeRetryMax`)。重試之情形：連線錯誤(`network`)、逾時(`timeout`)、HTTP 5xx(含 503 維護 `maintenance`)、HTTP 429 或錯誤代碼 10028(流量限制 `rateLimited`，HTTP 200 而帶此代碼者亦同)、HTTP 2xx 而回應無 `result`(`invalidResponse`，如代理之 HTML 頁面)；400(`badRequest`)、其餘 4xx、3xx(轉址不跟隨)與本體過大(`tooLarge`)不重試。請求成功時不多送請求、不多等待。
+- **`Retry-After`**(429、503)：非負整數秒或 HTTP 日期。不超過 `timeRetryMax` 者改等其值而不用上式(`timeRetry` 為 0 時亦同)，其間同一主機之其他呼叫亦等待；超過者不再重試。HTTP 2xx 而帶錯誤代碼 10028 者不讀，依上式等待；其他狀態帶 10028 者同 429。
+- **停抓**：流量限制(429 或錯誤代碼 10028)用盡重試，或 429 之 `Retry-After` 超過 `timeRetryMax` 時，**同一行程內對該主機停抓**至 `Retry-After` 所示之時間(無則 10 分鐘，至多 24 小時)。其間之呼叫(含其他下載器、其他函式)：剩餘時間不超過其 `timeRetryMax` 者等待後送出；超過者不送出而 reject，`kind` 為 `'rateLimited'`，`httpStatus`、`code` 為 `null`，`attempts` 只計已送出者(未曾送出為 0)。503 用盡重試不停抓。狀態只在同一行程之同一執行緒內，行程重啟後不保留。
+- **標頭已到而本體未收完即中斷**：429 仍為 `rateLimited`，其餘狀態皆為 `network`、`httpStatus` 為 `null`，照常重試(403 者用盡重試後亦停抓)。
+- **本體上限**：64 MiB(解壓後)，超過者中止接收，`kind` 為 `'tooLarge'`。
 - **回應有 `result` 而內容之格式不符**(成交或波動指數之資料不是陣列、該次所回之成交或點沒有一筆之時刻是有限之數字、最早成交之時刻無效、`continuation` 給了而不是有限數字或十進位之數字字串〔該次沒有任何點者亦同〕、某頁已達單頁上限而沒有新成交且含時刻不可用之成交)：`kind` 亦為 `invalidResponse`，但不重試；`httpStatus`、`attempts` 為該次回應之實際狀態碼與嘗試次數。
-- **失敗物件**：重試用盡後 reject 之 `Error` 帶 `kind`、`httpStatus`、`code`(回應內之錯誤代碼，無則 `null`)、`attempts`；訊息為 `request failed: kind[…] status[…] attempts[…]`，不帶網址與參數。
-- **`saveTrades` 之失敗與停止**：請求失敗之日不寫檔，列入 `failed: [{ day, kind, httpStatus, attempts }]`。停止本次執行之後續請求(續送會白等或延長限制)：維護(503)或流量限制用盡重試；連續 `netFailTimes` 日皆為連線層失敗(`network`、`timeout`；中間有成功之日，或以其餘種類失敗之日者歸零)。`halted` 為停止之原因(`'maintenance'`、`'rateLimited'`、`'network'`，未停止為 `null`)，未送之日列入 `failed`(`kind: 'notRequested'`、`attempts: 0`)。5xx 用盡、回應格式不符、單頁上限(`pagingLimit`)、早於供應範圍(`outOfRange`，非請求失敗，`attempts: 0`)之日只列入 `failed`，不停止。
+- **失敗物件**：重試用盡後 reject 之 `Error` 帶 `kind`、`httpStatus`、`code`(回應內之錯誤代碼，無則 `null`)、`attempts`；訊息為 `request failed: kind[…] status[…] attempts[…]`，不帶網址與參數。`currency`、`kind` 含不成對之代理碼元者無法組成網址：不送出，`kind` 為 `network`、`attempts` 為 0。
+- **`saveTrades` 之失敗與停止**：請求失敗之日不寫檔，列入 `failed: [{ day, kind, httpStatus, attempts }]`。停止本次執行之後續請求(續送會白等或延長限制)：維護(503)用盡重試，流量限制用盡重試或停抓期間而未送出；連續 `netFailTimes` 日皆為連線層失敗(`network`、`timeout`；中間有成功之日，或以其餘種類失敗之日者歸零)。`halted` 為停止之原因(`'maintenance'`、`'rateLimited'`、`'network'`，未停止為 `null`)，未送之日列入 `failed`(`kind: 'notRequested'`、`attempts: 0`)。5xx 用盡、回應格式不符、單頁上限(`pagingLimit`)、早於供應範圍(`outOfRange`，非請求失敗，`attempts: 0`)之日只列入 `failed`，不停止。
 - **檔案寫入之錯誤**(磁碟已滿、無權限等)不屬請求失敗：`saveTrades` 直接 reject(訊息 `failed to write the trade file`)，其後之日不處理，已存之日保留，下次執行再補；`saveVolIndex` 亦 reject(訊息 `failed to write the volatility index file`)。訊息固定而不帶路徑，錯誤碼設於錯誤之 `code`，沒有 `kind`：系統錯誤碼(如 `ENOSPC`、`EPERM`)，目標之位置已是資料夾者為 `EISDIR`、已是連結者為 `EINVAL`(`saveTrades` 之指向檔案者除外，視為已有檔)、上層為檔案者為 `ENOTDIR`、上層為懸空之連結者為 `ENOENT`。於 Windows，路徑之任一段為保留裝置名(如 `NUL`、`CON`)或以點、空白結尾者不寫入，沒有 `code`。這些位置之問題於下載前即檢查(`saveTrades` 檢查範圍內全部之日，任一日不合即整個 reject)，寫檔當下再查一次。
 
 ## Throttle
 
-相鄰兩次請求之**起始**至少相隔 `minGapMs`(預設 220 毫秒；以單調時鐘計，不受系統時間被往回撥之影響)。同一下載器之並行呼叫共用此節流，依呼叫之先後起始。等待結束後另核對與上次實際起始之間隔，不足再等，故行程停頓(如長時間之同步運算)之後亦不會連續送出。重試之等待另計。
+對**同一主機**相鄰兩次請求之**起始**至少相隔 `minGapMs`(預設 220 毫秒；以單調時鐘計，不受系統時間被往回撥之影響)。同一行程之同一執行緒內，全部下載器共用此節流：依呼叫之先後起始，前後兩次之 `minGapMs` 不同者取較大者，行程停頓(如長時間之同步運算)之後亦不會連續送出。不同主機(歷史主機與即時主機)互不等待。重試之等待另計。
+
+`worker_threads` 之各執行緒與各行程之節流各自獨立，並行時須由使用端錯開。節流只限起始之間隔，不限同時在途之請求數(同一主機至多 1000)。
 
 ## onTrace
 
@@ -227,8 +233,8 @@ listEmpty()
 
 | `type` | 欄位 | 時機 |
 |---|---|---|
-| `throttle` | `wait` | 因節流而等待(毫秒)；每次等待各一，等待後間隔仍不足而再等者另有一次 |
-| `attempt` | `attempt`、`kind`、`httpStatus` | 每次請求後；`kind` 為 `ok`、`invalidResponse`、`rateLimited`、`maintenance`、`badRequest`、`httpError`、`timeout`、`network` |
+| `throttle` | `wait` | 送出前因節流或停抓而等待(毫秒)；每次等待各一，並行之呼叫自輪到自己時起算 |
+| `attempt` | `attempt`、`kind`、`httpStatus` | 每次請求後；`kind` 為 `ok`、`invalidResponse`、`rateLimited`、`maintenance`、`badRequest`、`httpError`、`timeout`、`network`、`tooLarge`；停抓期間而未送出者沒有此事件 |
 | `retry` | `attempt`、`wait`、`kind` | 重試前之等待(毫秒) |
 | `day` | `day`、`state`、`n`、`kind` | `saveTrades` 處理完一日；`state` 為 `skipped`、`saved`、`failed`、`notRequested` |
 | `halt` | `day`、`reason` | `saveTrades` 停止本次執行之後續請求 |
@@ -259,6 +265,23 @@ npm test
 測試以本機假伺服器(只聽 127.0.0.1 之系統配發埠)與假時鐘進行，不連外。
 
 ## Breaking changes
+
+### 晚於 1.0.36
+
+請求之節流、重試、等待與逾時改由 `w-dwdata-source` 處理。請求成功時之回傳、落檔與送出之查詢不變。
+
+| 對象 | 情形 | 改前 | 改後 | 使用端怎麼改 |
+|---|---|---|---|---|
+| 全部下載函式 | 流量限制(429 或錯誤代碼 10028)用盡重試之後再呼叫 | 照送 | 同一行程內對該主機停抓(`Retry-After` 所示之時間，無則 10 分鐘)：不送出而 reject `rateLimited`、`attempts: 0`；見〈Retry, failure and stop〉 | 見 `halted: 'rateLimited'` 即結束本次執行者不必改；要立刻再試者，於期滿後再呼叫 |
+| 同上 | 429 或 503 附 `Retry-After` | 不讀，依 `timeRetry` 等待 | 不超過 `timeRetryMax` 者改等其值；超過者不再重試 | 要縮短等待者調低 `timeRetryMax` |
+| 同上 | 429 之標頭已到而本體中斷 | `network`、`httpStatus: null` | `rateLimited`、`httpStatus: 429` | 依 `kind` 分別處理者核對此情形 |
+| 同上 | 建立連線逾時(約 10 秒，含 TLS 交握；`ETIMEDOUT` 亦同) | `network` | `timeout` | 同上；`saveTrades` 對兩者之處置相同 |
+| 同上 | 回應本體超過 64 MiB | 照收 | reject `tooLarge`，不重試 | 調低 `opt.count` |
+| 同上 | `currency`、`kind` 含不成對之代理碼元 | 依 `retryTimes` 重試後 reject，`attempts` 為 1 + `retryTimes`，計入 `stats.requests` | 立即 reject，`attempts: 0`，不計入 | 不必改 |
+| 並行之下載器 | 同一行程有兩個以上之下載器連同一主機 | 各自節流 | 共用一個節流，前後兩次之 `minGapMs` 取較大者 | 不必改；總速率較原本低 |
+| `opt.timeRequest`、`opt.retryTimes` | 大於 300000、大於 2147483647 | 照收(前者實際約 300 秒即中止) | 以 300000、2147483647 計 | 不必改 |
+| `opt.onTrace` | 並行之呼叫因節流而等待 | `throttle` 之 `wait` 自呼叫時起算(如 300、600) | 自輪到時起算(如 300、300)；停抓期間之等待亦送出 | 以 `wait` 加總估時間者改用 `stats.requests` |
+| `saveTrades`、`readTrades`、`summarizeRange`、`saveVolIndex` | `fdTrades`、`fp` 含不成對之代理碼元 | 照收，而檔案寫到名稱不同之處 | 於連網與讀寫檔之前即拋(reject) `must not contain a lone surrogate` | 給完整之字元 |
 
 ### 晚於 1.0.35
 
@@ -359,13 +382,13 @@ npm test
 |---|---|---|
 | 主機之埠在 `fetch` 規格封鎖之列(如 25、6000、6665 ~ 6669、10080) | 照常連線 | 不送出請求，`kind: 'network'` |
 | 等回應標頭、或本體兩段資料之間超過 300 秒(`timeRequest` 設得大於 300000 時才會遇到) | 等到 `timeRequest` | 約 300 秒即中止，`kind: 'timeout'` |
-| 建立連線(含 TLS 交握)超過 10 秒 | 等到作業系統之連線逾時，或 `timeRequest`(後者為 `kind: 'timeout'`) | 約 10 秒即中止，`kind: 'network'` |
+| 建立連線(含 TLS 交握)超過 10 秒 | 等到作業系統之連線逾時，或 `timeRequest`(後者為 `kind: 'timeout'`) | 約 10 秒即中止，`kind: 'network'`(晚於 1.0.36 為 `'timeout'`) |
 | HTTP 407 | `kind: 'httpError'`，不重試 | `kind: 'network'`、`httpStatus: null`，重試 |
 | HTTP 421 | 送一次 | `fetch` 自動重送一次(每次嘗試送出兩個請求) |
 | `currency`、`kind` 含單引號(合法值不含) | 查詢字串帶原字元 | 帶 `%27`(解碼後相同) |
 | 請求標頭之用戶端預設值 | `User-Agent: axios/<版本>`、`Accept-Encoding: gzip, compress, deflate, br` | `User-Agent: node`、`Accept-Encoding: gzip, deflate`(https 為 `br, gzip, deflate`)，另帶 `Accept-Language: *`、`Sec-Fetch-Mode: cors` |
 
-除上表與伺服器之不合規回應(如 101、204／304 帶本體、`Content-Length` 之後有多餘位元組、`compress` 編碼，依 `fetch` 處置)外，查詢字串、結果之分類、重試與等待、`timeRequest` 之逾時、不跟隨轉址、回傳值與落檔皆同 1.0.6。
+除上表與伺服器之不合規回應(如 101、204／304 帶本體、`Content-Length` 之後有多餘位元組、`compress` 編碼，依 `fetch` 處置)外，查詢字串、結果之分類、重試與等待、`timeRequest` 之逾時、不跟隨轉址、回傳值與落檔皆同 1.0.6(其後之改變見上列各節)。
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-dwdata-deribit/global.html).

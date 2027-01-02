@@ -10,6 +10,7 @@
 | `saveTrades`(逐UTC日存檔、續傳、寬限、失敗與停止;早於供應範圍之日不寫檔;每一組幣別、種類各用一個資料夾) | 已完成 | R2、R5、R16 | `api-download`(D3~D7、D14~D16、D30、D34) |
 | 寫檔(每日檔、波動指數檔):wsemi 之原子寫入,占用時重試,固定訊息 | 已完成(晚於 1.0.30) | R18 | `api-download`(D4、D17~D19) |
 | 檔案之狀態(`src/files.mjs`):只有不存在才算沒有檔,不能寫之位置於下載前即拒,固定訊息帶錯誤碼;上層為懸空連結、每日檔位置為連結者之判定晚於 1.0.34 | 已完成 | R2、R18 | `api-download`(D23、D26、D31~D33) |
+| 路徑含不成對之代理碼元者於入口拒收(`saveTrades`、`saveVolIndex`、`readTrades`、`summarizeRange`) | 已完成(晚於 1.0.36) | R8 | `api-download`(D39) |
 | 輸出位置於呼叫當下定案(`src/toAbsPath.mjs`;`saveTrades`、`saveVolIndex`) | 已完成(晚於 1.0.35) | R18 | `api-download`(D37、D38)、`unit-toAbsPath`(P1~P3) |
 | `getTradesStart`(來源現存最早成交之時刻)與供應範圍之判定 | 已完成(晚於 1.0.28,Gitea #395) | R16 | `api-download`(D12~D16) |
 | 欄值之型別與形狀(每日檔之各數值欄、到期日、`cells`、口數與指數價) | 已完成(晚於 1.0.28;每日檔之各數值欄同一判準晚於 1.0.33) | R17 | `unit-aggregate`(A7~A10、A12、A14)、`api-download`(D4) |
@@ -17,13 +18,13 @@
 | `parseInstrument`、`aggregateTrades`、`summarizeCells`(格與13個基本量) | 已完成 | R9 | `unit-aggregate`(A1~A6、A13、A14) |
 | `downloadVolIndex`、`saveVolIndex`(`continuation`續頁〔須為有限數字,先於資料是否為空檢查〕、去重、CSV;區間半開 `[tStart, tEnd)`) | 已完成 | R10、R13 | `api-download`(D8、D10、D27、D29) |
 | 區間語意統一為半開 `[tStart, tEnd)`(成交之下載與讀取、彙整、波動指數之下載與存檔) | 已完成(2026-11-27 複審後,波動指數由含兩端改半開) | R13 | `api-download`(D1、D3、D8) |
-| 日期處理用 wsemi 之 `isday`、`getTimeBetween`、`addDay`(自寫之 `isDayStr` 與毫秒日迴圈已刪除;對外行為不變) | 已完成(2026-12-03,第 846 項) | R15 | `api-download`(D6、D11)、`unit-aggregate`(A2) |
-| 請求端(節流〔依序起始,等待後重查實際間隔,拋錯者亦交出起始權〕、逾時、重試與分類;格式不符者帶實際之狀態與次數) | 已完成 | R4、R6 | `api-request`(Q1~Q5、Q8、Q9、Q11、Q13~Q17、Q19~Q22、Q24、Q25)、`api-download`(D25) |
+| 日期處理用 wsemi 之 `isday`、`getTimeBetween`、`addDay`、`date2dayTZ` | 已完成 | R15 | `api-download`(D6、D11)、`unit-aggregate`(A2) |
+| 請求端:`w-dwdata-source` 之 `createRequester`(節流、逾時、重試、`Retry-After`、停抓、本體上限),本套件只做分類與結果、事件之對映;格式不符者帶實際之狀態與次數 | 已完成(晚於 1.0.36) | R4、R6 | `api-request`(Q1~Q5、Q8、Q9、Q11、Q13~Q17、Q21、Q26~Q28)、`api-download`(D5、D7、D16、D25) |
 | HTTP 用戶端為 Node 內建 `fetch`(移除 `axios`;查詢字串同 1.0.6;`opt.proxy` 移除而給了即拒) | 已完成(2026-11-30) | R14 | `api-request`(Q10、Q12、Q18)、`api-download`(D9);手動 `test/tools/envProxy.mjs` |
 | `opt.onTrace`(`throttle`、`attempt`、`retry`、`day`、`halt`) | 已完成 | R7 | `api-request`(Q2~Q8)、`api-download`(D3、D5、D7) |
-| 選項之檢測(wsemi `getOptReader` 之嚴格類〔口徑三鍵為 `rd.strictEnum`、`rd.strictBol`、`rd.strictNum`〕、`rd.int`、`rd.status`;必須參數、口徑、來源與出口之選項給了而無效或讀取拋錯即拋,讀這類選項之入口遇非一般物件之 opt 即拋,其餘改用預設;自寫之 `readStrict`、`readInt` 已刪除;每鍵只讀一次;呼叫時未給 `debug`、`funLog` 者沿用建立時所給;路徑不收純空白) | 已完成(後三項晚於 1.0.33) | R8 | `unit-aggregate`(A4、A15)、`api-request`(Q6、Q10、Q23)、`api-download`(D2、D6、D8、D9、D20、D21、D24、D34、D36) |
+| 選項之檢測(wsemi `getOptReader` 之嚴格類〔口徑三鍵為 `rd.strictEnum`、`rd.strictBol`、`rd.strictNum`〕、`rd.int`、`rd.status`;必須參數、口徑、來源與出口之選項給了而無效或讀取拋錯即拋,讀這類選項之入口遇非一般物件之 opt 即拋,其餘改用預設;自寫之 `readStrict`、`readInt` 已刪除;每鍵只讀一次,交下層者用 `rd.pick`;呼叫時未給 `debug`、`funLog` 者沿用建立時所給;路徑不收純空白) | 已完成(後三項晚於 1.0.33) | R8 | `unit-aggregate`(A4、A15)、`api-request`(Q6、Q10、Q23)、`api-download`(D2、D6、D8、D9、D20、D21、D24、D34、D36) |
 | 發布與建置(`toolg/`、`dist/` 為 Node 端 UMD) | 已完成(於套件副本驗過 `script.txt` 各列;`dist/`、`docs/` 於發布時產製) | R12 | — |
-| 變異驗證工具(`test/tools/mutants.mjs`;支援一項改多處之 `edits`) | 已完成;259 項,2027-01-01 分段跑全數殺死;T31 須於首個失敗案即結束才判得出(見經驗),工具已為該項內建 `bail`,並限記憶體 1 GB、每項 120 秒 | R11 | 手動執行(`node test/tools/mutants.mjs --out ./tmp/mut`) |
+| 變異驗證工具(`test/tools/mutants.mjs`;支援一項改多處之 `edits`) | 已完成;251 項,2027-01-02 分段跑全數殺死(R59 補案後);T31 須於首個失敗案即結束才判得出(見經驗),工具已為該項內建 `bail`,並限記憶體 1 GB、每項 120 秒 | R11 | 手動執行(`node test/tools/mutants.mjs --out ./tmp/mut`) |
 
 ## 已知缺口與待辦
 
@@ -33,16 +34,19 @@
 - `opt.debug` 之警告每行程每個函數與鍵一次(wsemi 之行為),同一情形再次發生不再輸出.
 - 每日檔路徑以 `path.join` 組成,`fdTrades` 含 `連結/..` 時於 POSIX 亦依字面消去(存、讀、檢查一致).
 - Linux 只跑過 D31~D33、D37、D38 與 P1~P3(2027-01-01,Node 24 容器;D37、D38 對改前 `src` 亦紅);D23 於 Linux 以 `rmdirSync` 刪連結會失敗(測試本身之限制).
-- 波動指數 `downloadVolIndex`/`saveVolIndex` 只經本機假伺服器驗過,未實連核對;`fetch` 版、`getTradesStart` 與 `outOfRange` 之行為只經本機假伺服器,未實連核對.
+- 波動指數 `downloadVolIndex`/`saveVolIndex` 只經本機假伺服器驗過,未實連核對;`fetch` 版、`getTradesStart` 與 `outOfRange`、改用 `createRequester` 後之請求端亦然.
+- 停抓之狀態只在同一行程之同一執行緒內,行程重啟後不保留(R4).
 
-## 本輪(ds1788,2027-01-01)
+## 本輪(yd0850,2027-01-02)
 
-- `saveTrades`、`saveVolIndex` 之相對路徑於呼叫當下定案(R18;`src/toAbsPath.mjs`),下載期間工作目錄改變者仍寫於原處;行為改變見 README〈晚於 1.0.35〉.
-- 口徑三鍵改用 `rd.strictEnum`、`rd.strictBol`、`rd.strictNum`(R8),值、訊息、讀取次數不變;自寫之 `isPosNum` 刪除.
-- `cellKeyOf`、`aggregateTrades`、`downloadVolIndex`、`saveVolIndex` 之 JSDoc 補列 `opt.debug`、`opt.funLog`(這些函數沒有警告可輸出).
+- 請求端改用 `w-dwdata-source` 之 `createRequester`(R4、R6、R14);自寫之節流、重試、等待、逾時與 `src/timers.mjs` 刪除,時鐘之接縫改為 `src/runtime.mjs`.
+- 429、503 依 `Retry-After` 等待,流量限制用盡重試後同一行程內停抓該主機,429 之本體中斷歸 `rateLimited`,本體上限 64 MiB;`onTrace` 之事件名與欄位不變.
+- 路徑含不成對之代理碼元者於入口拒收(R8);`dayOfTs` 改用 `date2dayTZ`(R15),轉交下層之選項改用 `rd.pick`(R8),固定訊息之錯誤改用 `genErr`(R18).
+- 行為改變見 README〈晚於 1.0.36〉.打包時底層內嵌於產物(R12).
 
 ## 最近一次驗證
 
+- 2027-01-02(yd0850,晚於 1.0.36;Node 26.15.1,wsemi 1.9.137,w-dwdata-source 1.0.28):`npm test` 81 案全綠;定稿之測試對改前 `src` 紅 10 案;公開入口流程(72 情境)改前改後對拍 6,205 行,只有 429 附 `Retry-After: 0` 之等待值 18 行不同,輸出檔 383 個逐位元組相同;手寫變異表 251 項首輪殺 250,補案(Q26)後再殺 R59;機械變異(改動行,全部候選)251 個:殺 236,補案(Q16、Q28)後再殺 5,等價 10;`eslint` 0.
 - 2027-01-01(ds1788,晚於 1.0.35;Node 26.15.1,wsemi 1.9.135):`npm test` 82 案全綠;D37、D38 對改前 `src` 紅;不切換工作目錄之有效與無效輸入新舊對拍 600 組、口徑選項 1,143 組,0 處不同;手寫變異表 259 項全數殺死;機械變異(改動行)45 個:殺 41,補案(A15)後再殺 4;`eslint` 0.
 - 2026-12-31(dn1981,晚於 1.0.34;Node 26.15.1):`npm test` 76 案全綠;`api-download` D31~D33 另於 Linux 容器(Node 24.24.0)綠;定稿之測試對改前 `src` 紅 8 案,Linux 另紅 D33;手寫變異表 250 項殺 249,T31 另以 `--bail` 單獨跑為殺;機械變異(改動行,全部候選)165 個:殺 154,逾時 5 個改以 `api-request` 單獨重跑皆殺,補案後再殺 1,等價 5;`eslint` 0.
 - 2026-12-29(db1793,晚於 1.0.33;Node 26.15.1):`npm test` 68 案全綠(連跑 5 次;api 兩檔各單獨 20 次;另一工作目錄非平行 1 次);定稿之測試對改前 `src` 紅 25 案;手寫變異表 228 項全殺;機械變異 577 個抽樣 200 個,殺 189,補案後再殺 7,等價 4;改前改後對拍 797 案 0 處不同;eslint 0、jsdoc 無 ERROR.更早之紀錄見經驗〈歷次驗證紀錄〉.

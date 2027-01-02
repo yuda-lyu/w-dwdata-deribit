@@ -3,22 +3,19 @@ import path from 'path'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
+import genErr from 'wsemi/src/genErr.mjs'
 
 
 //本檔為輸出入檔之狀態判定(內部使用): 只有「不存在」才算沒有檔, 其餘讀不到或不能寫之情形一律拋錯; 錯誤之訊息為呼叫端給定之固定文字(不帶路徑), 系統錯誤碼設於code
 
 
-//codeErr, 固定訊息之錯誤, 帶錯誤碼
-let codeErr = (msg, code) => Object.assign(new Error(msg), { code })
-
-
-//attempt, 執行檔案作業, 原生錯誤(訊息帶路徑)改為固定訊息並保留錯誤碼
+//attempt, 執行檔案作業, 原生錯誤(訊息帶路徑)改為固定訊息並保留錯誤碼(可能沒有: genErr之code須為非空字串, 故不用)
 let attempt = (f, msg) => {
     try {
         return f()
     }
     catch (err) {
-        throw codeErr(msg, err.code)
+        throw Object.assign(new Error(msg), { code: err.code })
     }
 }
 
@@ -41,11 +38,11 @@ let chkParent = (fp, msg, toWrite = false) => {
         p = up
         st = statOf(p, msg)
         if (st === undefined && toWrite && chkFsResult(fsGetEntryKind(p), msg) === 'link') {
-            throw codeErr(msg, 'ENOENT')
+            throw genErr('ENOENT', msg)
         }
     }
     if (!st.isDirectory()) {
-        throw codeErr(msg, 'ENOTDIR')
+        throw genErr('ENOTDIR', msg)
     }
 }
 
@@ -58,7 +55,7 @@ let hasFile = (fp, msg) => {
         return false
     }
     if (st.isDirectory()) {
-        throw codeErr(msg, 'EISDIR')
+        throw genErr('EISDIR', msg)
     }
     return true
 }
@@ -70,7 +67,7 @@ let hasSaved = (fp, msg) => {
         return hasFile(fp, msg)
     }
     if (fsGetEntryKind(fp, { followLink: true }).success !== 'file') {
-        throw codeErr(msg, 'EINVAL')
+        throw genErr('EINVAL', msg)
     }
     return true
 }
@@ -87,7 +84,7 @@ let chkTarget = (fp, msg) => {
         chkParent(fp, msg, true)
     }
     else if (kind !== 'file') {
-        throw codeErr(msg, kind === 'folder' ? 'EISDIR' : 'EINVAL')
+        throw genErr(kind === 'folder' ? 'EISDIR' : 'EINVAL', msg)
     }
 }
 

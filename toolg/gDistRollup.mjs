@@ -17,11 +17,13 @@ rollupFiles({
         'path': 'path',
         'fs': 'fs',
         'zlib': 'zlib',
+        'crypto': 'crypto',
     },
     external: [
         'path',
         'fs',
         'zlib',
+        'crypto',
     ],
 })
 

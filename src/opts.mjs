@@ -68,10 +68,10 @@ let needStr = (name, v) => {
 }
 
 
-//needPath, 必須參數: 檔案或資料夾之路徑(非空字串, 且不為純空白、不含純空白之段: 多為組路徑時之變數為空白所致, 建出之項目於Windows上其他程式開不了也刪不掉)
+//needPath, 必須參數: 檔案或資料夾之路徑(非空字串, 且不為純空白、不含純空白之段: 多為組路徑時之變數為空白所致, 建出之項目於Windows上其他程式開不了也刪不掉; 不含孤立之代理碼元: 寫檔時被換成他字, 落於別的路徑)
 let needPath = (name, v) => {
     needStr(name, v)
-    let msg = chkPath(v, name, { nonBlank: true })
+    let msg = chkPath(v, name, { nonBlank: true, wellFormed: true })
     if (msg !== '') {
         throw new Error(msg)
     }
@@ -134,4 +134,4 @@ let rejectProxy = (rd) => {
 }
 
 
-export { pickOpt, optReader, toNum, fail, isStr, needStr, needPath, needTs, needRange, parseHost, readHost, rejectProxy }
+export { optReader, toNum, fail, isStr, needStr, needPath, needTs, needRange, parseHost, readHost, rejectProxy }

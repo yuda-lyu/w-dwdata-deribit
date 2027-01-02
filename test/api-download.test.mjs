@@ -476,7 +476,7 @@ describe('api-download', function() {
         assert.throws(() => wdd.readTrades(fd5, D1, D1 + 1), (e) => !e.message.includes('2024-03-01'))
     })
 
-    it('D5 saveTrades之失敗與停止: 失敗之日不寫檔; 維護或流量限制用盡即停止, 未送者為notRequested; 連續連線層失敗達netFailTimes即停止; 其餘失敗不停止; 恢復後只補未完成之日', async function() {
+    it('D5 saveTrades之失敗與停止: 失敗之日不寫檔; 維護或流量限制用盡即停止, 未送者為notRequested; 連續連線層失敗達netFailTimes即停止; 其餘失敗不停止; 恢復後只補未完成之日; 流量限制後同一行程之他下載器於停抓期間亦不送出', async function() {
         let wdd = mk()
         let evs = []
         let wdt = mk({ onTrace: (e) => evs.push(e) })
@@ -505,8 +505,19 @@ describe('api-download', function() {
         assert.deepStrictEqual(g.failed.map((x) => [x.day, x.kind]), [['2024-03-01', 'rateLimited'], ['2024-03-02', 'notRequested'], ['2024-03-03', 'notRequested']])
         assert.ok(g.halted === 'rateLimited' && g.saved.length === 0, `流量限制之處置不符 ${JSON.stringify(g)}`)
 
-        //連線層失敗: 連續netFailTimes日才停止, 中間有成功者歸零
+        //停抓10分鐘: 期間內同一行程之他下載器(同一主機)亦不送出, 期滿即恢復
         S.limitDays = new Set()
+        srv.requests.length = 0
+        let hw = mk()
+        fc.set(fc.now() + 400000)
+        let h = await hw.saveTrades('ETH', 'option', fd3, '2024-03-01')
+        assert.deepStrictEqual(h.failed.map((x) => [x.day, x.kind, x.httpStatus, x.attempts]), [['2024-03-01', 'rateLimited', null, 0], ['2024-03-02', 'notRequested', null, 0], ['2024-03-03', 'notRequested', null, 0]])
+        assert.ok(h.halted === 'rateLimited' && srv.requests.length === 0 && hw.stats.requests === 0, `停抓期間不應送出 ${JSON.stringify(h)}`)
+        fc.set(fc.now() + 200000)
+        let h2 = await hw.saveTrades('ETH', 'option', fd3, '2024-03-01')
+        assert.ok(h2.saved.length === 3 && h2.failed.length === 0 && h2.halted === null, `停抓期滿應恢復 ${JSON.stringify(h2)}`)
+
+        //連線層失敗: 連續netFailTimes日才停止, 中間有成功者歸零
         let fd4 = fresh('D5c')
         S.netDays = new Set(['2024-02-27', '2024-02-29', '2024-03-01'])
         let n = await mk({ retryTimes: 0 }).saveTrades('ETH', 'option', fd4, '2024-02-27', { netFailTimes: 2 })
@@ -1086,6 +1097,7 @@ describe('api-download', function() {
             let r = await mk().saveTrades('ETH', 'option', fd, '2024-02-25')
             assert.deepStrictEqual(brief(r), [['2024-02-25', kind, status, 2], ...rest.map((day) => [day, 'notRequested', null, 0])])
             assert.ok(r.halted === kind && r.saved.length === 0 && filesIn(fd).length === 0 && dayQs().length === 1 && startQs().length === 2, `${kind} ${JSON.stringify(r)}`)
+            fc.set(fc.now() + 600000) //429之停抓期滿
         }
 
         //回應格式不符: 不停止; 下一個回空之日再查, 查成功後沿用
@@ -1934,5 +1946,24 @@ describe('api-download', function() {
             assert.deepStrictEqual([again.r.saved, again.r.skipped], [[], 2], k)
             assert.deepStrictEqual(filesIn(c), ['other.txt'], k)
         }
+    })
+
+    it('D39 路徑含不成對之代理碼元(無法以UTF-8表示, 寫入會落到另一個名稱)者拋, 先於任何請求與讀檔; 成對者(如表情符號)照常', async function() {
+        let wdd = mk()
+        S.volPlan = (send) => send(400, { jsonrpc: '2.0', error: { code: -32602, message: 'x' } }) //未拒絕者亦不會寫檔
+        for (let u of ['\u{D800}', '\u{DC00}', 'a\u{D83D}', '\u{DE00}b', '\u{DE00}\u{D83D}']) {
+            for (let p of [path.join(FD, 'D39', u), path.join(FD, 'D39', u, 'y')]) {
+                let is = (name) => (e) => e.message === `invalid ${name}: must not contain a lone surrogate`
+                let k = JSON.stringify(u)
+                await assert.rejects(() => wdd.saveVolIndex('ETH', p, D1, D1 + H), is('fp'), `saveVolIndex ${k}`)
+                await assert.rejects(() => wdd.saveTrades('ETH', 'bad', p, '2024-03-01'), is('fdTrades'), `saveTrades ${k}`)
+                assert.throws(() => wdd.readTrades(p, D1, D1 + DAY), is('fdTrades'), `readTrades ${k}`)
+                assert.throws(() => wdd.summarizeRange(p, D1, D1 + DAY), is('fdTrades'), `summarizeRange ${k}`)
+            }
+        }
+        assert.ok(srv.requests.length === 0, '不應送出請求')
+        let fd = path.join(fresh('D39'), '\u{1F600}')
+        let r = await wdd.saveTrades('ETH', 'option', fd, '2024-03-01', { dayEnd: '2024-03-01' })
+        assert.ok(r.saved.length === 1 && wdd.readTrades(fd, D1, D1 + DAY).trades.length === 28, '成對者應照常')
     })
 })
